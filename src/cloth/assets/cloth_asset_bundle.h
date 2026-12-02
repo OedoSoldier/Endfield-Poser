@@ -58,9 +58,12 @@ inline std::vector<BundleNode> DecodeBundle(const Bytes &bytes,const std::atomic
     const auto no=RotL64((uint64_t(w^z^0xdad76848)<<32)|z,14)^0xa4f1a11747816520ull;
     const auto ns=RotL64((uint64_t(y^e^0xdad76848)<<32)|e,14)^0xa4f1a11747816520ull;nodes.push_back({std::move(name),no,ns,nf});
   }
-  Need(!ir.Left(),"asset-bundle-info-tail");Reader payload(bytes);payload.Seek(offset);Bytes decoded;
+  Need(!ir.Left(),"asset-bundle-info-tail");Reader payload(bytes);payload.Seek(offset);
+  size_t totalRaw=0;
+  for(const auto &block:blocks){Need(block.raw<=128*1024*1024&&block.raw<=256*1024*1024-totalRaw,"asset-bundle-block-budget");totalRaw+=block.raw;}
+  Bytes decoded;decoded.reserve(totalRaw);
   for(const auto &block:blocks) {
-    CheckCancel(cancel);Need(block.raw<=128*1024*1024&&block.raw<=256*1024*1024-decoded.size(),"asset-bundle-block-budget");auto data=payload.Blob(block.packed);
+    CheckCancel(cancel);auto data=payload.Blob(block.packed);
     if(block.flags==5){BundleDecrypt(data);data=Lz4(data,block.raw,true);}else Need(block.flags==0&&data.size()==block.raw,"asset-bundle-block-mode");
     decoded.insert(decoded.end(),data.begin(),data.end());
   }

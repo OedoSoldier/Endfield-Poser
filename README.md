@@ -2,15 +2,15 @@
 
 《明日方舟：终末地》的摄影摆姿与 MMD 播放工具。可调整角色姿态、保存姿态、播放动作与表情，并搭配音乐和镜头使用。播放 MMD 无需 Blender。
 
-**当前预发布版：0.5.115**。修正 MMD 转头时眼神被拉回正中的问题，改进小刻的组合眼部表情。单人和多人播放 Blender 动作时，也可以单独追加一只眼的眼神。见 [更新说明](docs/releases/v0.5.115.md)。
+**当前预发布版：0.5.116**。降低覆盖层、MMD 播放与录制开销，修复多轴骨骼欧拉角、中文姿态库、PMX 变形读取及多项播放、衣物与退出稳定性问题。见 [更新说明](docs/releases/v0.5.116.md)。
 
-[下载安装包](https://github.com/OedoSoldier/Endfield-Poser/releases/download/v0.5.115/Endfield-Poser-v0.5.115-win64.zip) · [快速教程](docs/tutorial.md) · [MMD 播放指南](docs/mmd-player.md) · [问题反馈](https://github.com/OedoSoldier/Endfield-Poser/issues)
+[下载安装包](https://github.com/OedoSoldier/Endfield-Poser/releases/download/v0.5.116/Endfield-Poser-v0.5.116-win64.zip) · [快速教程](docs/tutorial.md) · [MMD 播放指南](docs/mmd-player.md) · [问题反馈](https://github.com/OedoSoldier/Endfield-Poser/issues)
 
 ## 安装、更新与卸载
 
 需要 Windows x64。
 
-1. 下载 **Endfield-Poser-v0.5.115-win64.zip** 安装包。
+1. 下载 **Endfield-Poser-v0.5.116-win64.zip** 安装包。
 2. 完全退出游戏，将安装包完整解压到游戏目录之外的文件夹。
 3. 双击 **安全安装.bat**，选择能直接看到 `Endfield.exe` 和 `GameAssembly.dll` 的游戏目录，再选择 **安装本地包** 或 **在线安装 / 更新**。
 4. 启动游戏，阅读并确认使用协议。进入角色场景后按 **L** 打开面板，需要光标时按住 **Alt**。

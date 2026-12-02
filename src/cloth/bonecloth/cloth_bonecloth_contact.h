@@ -203,7 +203,7 @@ static ClothInputJobHandle *ClothContactSchedule(int kind,ClothInputJobHandle *r
   if(!s_clothContactJobs.installed || !ClothOnNativeThread() ||
       caller!=s_clothContactJobs.callsites[kind]) return original(result,job,dependency,method);
   ClothBoneRuntime *matched=nullptr;bool any=false;
-  for(auto &actor:s_ClothActorBones.values)if(actor)for(auto &s:actor->slots) {
+  for(unsigned slot=0;slot<ClothActorCount;++slot)if(auto *actor=s_ClothActorBones.TryAt(slot))for(auto &s:actor->slots) {
     auto &l=s.local;
     if(!s.pending || !s.lease || !l.contactConfigured || l.contactReleased || !l.contactManager)continue;
     any=true;if(job && l.contactListHeaders[kind]==job->list.data)matched=&s;
@@ -224,7 +224,7 @@ static ClothInputJobHandle *ClothContactSchedule(int kind,ClothInputJobHandle *r
     return original(result,&copy,dependency,method);
   }
   bool report=false;
-  for(auto &actor:s_ClothActorBones.values)if(actor)for(auto &s:actor->slots) {
+  for(unsigned slot=0;slot<ClothActorCount;++slot)if(auto *actor=s_ClothActorBones.TryAt(slot))for(auto &s:actor->slots) {
     if(!s.pending || !s.lease || !s.local.contactConfigured || s.local.contactReleased) continue;
     if(!s.failure[0]) {strncpy_s(s.failure,"native-contact-job-input-changed-restoring",_TRUNCATE);report=true;}
     s.failed=true;s.stopRequested=true;

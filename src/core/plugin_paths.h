@@ -6,10 +6,18 @@
 // Resolve against the executable / DLL, never against the launcher or shortcut's
 // working directory. Do not change the process-wide current directory.
 static std::wstring ModuleDirectory(HMODULE module) {
-  wchar_t path[32768] = {};
-  DWORD n = GetModuleFileNameW(module, path, 32768);
-  if (!n || n >= 32768) return {};
-  std::wstring result(path, n);
+  wchar_t smallPath[MAX_PATH];
+  DWORD n = GetModuleFileNameW(module, smallPath, MAX_PATH);
+  if (!n) return {};
+  std::wstring result;
+  if (n < MAX_PATH) {
+    result.assign(smallPath, n);
+  } else {
+    result.resize(32768);
+    n = GetModuleFileNameW(module, result.data(), DWORD(result.size()));
+    if (!n || n >= result.size()) return {};
+    result.resize(n);
+  }
   auto slash = result.find_last_of(L"\\/");
   return slash == std::wstring::npos ? std::wstring{} : result.substr(0, slash);
 }

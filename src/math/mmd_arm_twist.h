@@ -35,8 +35,10 @@ template<class Profile>
 std::vector<ArmTwistBinding> BindArmTwists(const RigDefinition &source,
     const std::array<int,55> &roles,const Profile &target) {
   std::vector<ArmTwistBinding> out;
+  const size_t nTarget=target.bones.size(),nSource=source.bones.size();
   auto below=[&](int child,int ancestor) {
-    for(int n=0;child>=0&&n<128;++n,child=target.bones[child].parent)if(child==ancestor)return true;
+    for(size_t n=0;child>=0&&size_t(child)<nTarget&&n<=nTarget;++n,child=target.bones[child].parent)
+      if(child==ancestor)return true;
     return false;
   };
   for(int side=0;side<2;++side)for(int wrist=0;wrist<2;++wrist) {
@@ -44,7 +46,8 @@ std::vector<ArmTwistBinding> BindArmTwists(const RigDefinition &source,
     const int ss=roles[startRole],se=roles[endRole];
     ArmTwistBinding b;b.sourceStart=ss;b.start=target.roles[startRole];
     b.end=target.roles[endRole];b.endRole=endRole;
-    if(ss<0||se<0||b.start<0||b.end<0||!below(b.end,b.start))continue;
+    if(ss<0||se<0||size_t(ss)>=nSource||size_t(se)>=nSource||
+       b.start<0||b.end<0||size_t(b.start)>=nTarget||size_t(b.end)>=nTarget||!below(b.end,b.start))continue;
     if(!target.bones[b.start].calibrated||!target.bones[b.end].calibrated)continue;
     b.sourceAxis=Norm(source.bones[se].rest-source.bones[ss].rest);
     if(Len(b.sourceAxis)<.9f)continue;
@@ -54,7 +57,7 @@ std::vector<ArmTwistBinding> BindArmTwists(const RigDefinition &source,
     int at=source.bones[se].parent,links=0;
     b.sourceEndParent=at;
     bool axial=true;
-    while(at>=0&&at!=ss&&links<16) {
+    while(at>=0&&size_t(at)<nSource&&at!=ss&&links<16) {
       const auto &node=source.bones[at];
       bool body=false;for(int r:roles)body|=r==at;
       const bool fixed=node.fixed&&Len(node.axis)>1e-6f&&std::fabs(Dot(Norm(node.axis),b.sourceAxis))>.995f;

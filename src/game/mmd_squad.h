@@ -205,13 +205,15 @@ static bool MmdSquadWorldPose(void *root,Vec3 position,Quat rotation) {
 static void MmdSquadCollectWriters(MmdSquadActor &actor) {
   // Use exact known writer classes; leave hair, cloth and tail simulation on.
   std::set<void *> writers{actor.member.animator,actor.member.component};
-  for(const auto &bone:actor.bones) {
+  void *compType=g_componentClass?il2cpp_class_get_type(g_componentClass):nullptr;
+  void *type=compType?il2cpp_type_get_object(compType):nullptr;
+  if(type)for(const auto &bone:actor.bones) {
     void *go=Invoke(g_component_get_gameObject,bone.transform);
-    void *type=il2cpp_type_get_object(il2cpp_class_get_type(g_componentClass));
     void *args[]={type};void *array=go?Invoke(g_gameObject_GetComponents,go,args):nullptr;
     for(int n=0;n<MmdArrayLength(array);++n) {
       void *c=MmdArrayObject(array,n);if(!c)continue;
-      const char *name=il2cpp_class_get_name(il2cpp_object_get_class(c));
+      void *cls=il2cpp_object_get_class(c);
+      const char *name=cls?il2cpp_class_get_name(cls):nullptr;
       if(name && (!strcmp(name,"BipedIK")||!strcmp(name,"GrounderBipedIK")||
           !strcmp(name,"LookAtComponent")||!strcmp(name,"TransformFollowDamper")||!strcmp(name,"AnimatorMono"))) writers.insert(c);
     }
@@ -248,6 +250,9 @@ static void MmdSquadCapture(int slot,const poser_squad::Member &member) {
   }
   MmdSquadCollectWriters(a);
 }
+static void MmdSquadSyncHumanMapping(MmdSquadActor &a) {
+  MmdSyncSessionHumanBoneMap(a.saved, a.bones);
+}
 // Snapshot every participant before changing anything; arm restoration before
 // the first disable so even a partial freeze is rolled back by MmdSquadStop.
 static void MmdSquadFreezeCaptured() {
@@ -258,6 +263,21 @@ static void MmdSquadFreezeCaptured() {
       if(!ReadBehaviourEnabled(component.component,enabled)||enabled)throw std::runtime_error(u8"无法冻结队员动画，已取消多人准备");
     }
     MmdHideSessionProps(a.saved,true);
+    if(a.member.animator==g_charAnimator) {
+      MmdSquadSyncHumanMapping(a);
+      for(size_t j=0;j<a.saved.transforms.size()&&j<a.saved.humanBoneForAll.size();++j) {
+        int h=a.saved.humanBoneForAll[j];
+        if(h>=0&&h<s_humanBoneCount&&s_humanBones[h].transform==a.saved.transforms[j].transform) {
+          s_humanBones[h].localPos=a.saved.transforms[j].pos;
+          s_humanBones[h].localRot=a.saved.transforms[j].rot;
+        }
+      }
+      if(a.saved.rootHumanBone>=0&&a.saved.rootHumanBone<s_humanBoneCount&&
+         s_humanBones[a.saved.rootHumanBone].transform==a.saved.root) {
+        s_humanBones[a.saved.rootHumanBone].localPos=a.saved.rootPos;
+        s_humanBones[a.saved.rootHumanBone].localRot=a.saved.rootRot;
+      }
+    }
   }
 }
 static void MmdSquadLoadActorCalibration(int slot) {
@@ -294,7 +314,8 @@ static void MmdSquadLoadActorCalibration(int slot) {
   Log("[MMD-SQUAD] slot=%d arm_twist_channels=%zu/4 native_fingers=%zu/30",slot+1,a.mapper.armTwistChannels(),a.mapper.nativeFingerCount());
   a.scale=(s.autoScale?a.mapper.suggestedScale:s.scale)*s.slots[slot].scale;
   for(const auto &c:a.saved.components) {
-    const auto name=il2cpp_class_get_name(il2cpp_object_get_class(c.component));
+    void *cls=il2cpp_object_get_class(c.component);
+    const auto name=cls?il2cpp_class_get_name(cls):nullptr;
     if(name&&!strcmp(name,"GrounderBipedIK")){mmd_terrain::Configure(a.saved.terrain,c.component);break;}
   }
   a.editorFace=a.member.animator==g_charAnimator;
@@ -322,7 +343,7 @@ static void MmdSquadStop() {
   s_squadSMC.fill(nullptr);
   s_editorSquadFrozen=false;
   for(unsigned n=1;n<ClothActorCount;++n) {
-    if(!s_ClothActorRequest.values[n])continue;
+    if(!s_ClothActorRequest.TryAt(n))continue;
     ClothActorScope scope(n);ClothRequestPlayback(false);
   }
   for(auto &ptr:s.actors)if(ptr) {
@@ -491,19 +512,37 @@ static void MmdSquadSampleActor(int index, double frame) {
     a.nativeSample=false;a.mapper.sample(frame,a.scale,false,0,s.ikMode,settings.amplitude,settings.motion,slot.mirrorMotion);return;
   }
   a.nativeSample=true;
-  a.sample=preview?s.previewFrames[index]:slot.edited->sample(frame/30.);
-  a.playbackProfile=a.profile;
+  if(!preview)a.sample=slot.edited->sample(frame/30.);
+  const auto &sample=preview?s.previewFrames[index]:a.sample;
+  if(a.playbackProfile.bones.size()!=a.profile.bones.size()||
+     a.playbackProfile.fingerprint.empty()||
+     a.playbackProfile.fingerprint!=a.profile.fingerprint||
+     a.playbackProfile.model!=a.profile.model) {
+    a.playbackProfile=a.profile;
+  } else {
+    a.playbackProfile.roles=a.profile.roles;
+    a.playbackProfile.thumbSourcePalm=a.profile.thumbSourcePalm;
+    a.playbackProfile.thumbSourcePalmValid=a.profile.thumbSourcePalmValid;
+    for(size_t i=0;i<a.profile.bones.size();++i) {
+      auto &dst=a.playbackProfile.bones[i];
+      const auto &src=a.profile.bones[i];
+      dst.parent=src.parent;dst.role=src.role;dst.calibrated=src.calibrated;
+      dst.localPos=src.localPos;dst.localRot=src.localRot;dst.localScale=src.localScale;
+      dst.restPos=src.restPos;dst.restRot=src.restRot;dst.restMatrix=src.restMatrix;
+    }
+  }
   a.nativeScaleTracks.assign(a.profile.bones.size(),false);
-  std::vector<Quat> rotations;std::vector<bool> writes(a.bones.size(),false);
+  std::vector<Quat> rotations;rotations.reserve(a.profile.bones.size());
+  std::vector<bool> writes(a.bones.size(),false);
   for(const auto &b:a.profile.bones)rotations.push_back(b.localRot);
-  for(const auto &b:a.sample.bones) {
+  for(const auto &b:sample.bones) {
     int i=preview?b.index:(b.index<int(a.editedBoneMap.size())?a.editedBoneMap[b.index]:-1);
     if(i<0||i>=int(writes.size()))continue;
     writes[i]=true;rotations[i]=b.rotation;a.playbackProfile.bones[i].localPos=b.position;
     if(b.hasScale){a.playbackProfile.bones[i].localScale=b.scale;a.nativeScaleTracks[i]=true;}
   }
   Quat basis=a.mapper.sourceBasis();
-  Vec3 root=Conj(a.sample.hasAnchor?a.sample.anchor:Quat{})*a.sample.root;
+  Vec3 root=Conj(sample.hasAnchor?sample.anchor:Quat{})*sample.root;
   if(!preview) {
     root=root*slot.scale;
     if(slot.mirrorMotion)root=mmd::MirrorX(root);
@@ -558,7 +597,7 @@ static void MmdSquadApply() {
     auto &a=*s.actors[n];auto &slot=s.slots[n];
     if(!UnityObjAlive(a.saved.animator)||!UnityObjAlive(a.saved.root)) {MmdSquadStop();s.status=u8"队员实例已失效，已停止全部动作";return;}
     for(const auto &bone:a.bones)if(!UnityObjAlive(bone.transform)) {MmdSquadStop();s.status=u8"队员骨架已变化，已停止全部动作";return;}
-    if(s.editing) {mmd::MotionClip v;v.visibility.push_back({0,s.previewFrames[n].visible});MmdApplyVisibility(a.saved,v,0);}
+    if(s.editing) MmdApplyVisibility(a.saved,s.previewFrames[n].visible,0);
     else MmdApplyVisibility(a.saved,slot.clip,frame);
     for(const auto &component:a.saved.components)MmdEnable(component.component,false);
     MmdSquadSampleActor(n,frame);
@@ -569,13 +608,34 @@ static void MmdSquadApply() {
       mmd::TRS(placement.position,placement.rotation),mmd::TRS(base.position,base.rotation),MmdSimulationNow(),s.timeline.seconds);
     placement.position.y+=ground;
     if(!MmdSquadWorldPose(a.saved.root,placement.position,placement.rotation)) {MmdSquadStop();s.status=u8"无法设置队员位置，已停止";return;}
-    for(size_t j=1;j<pose.write.size()&&j<a.bones.size();++j)if(pose.writeBone(j,a.profile.bones[j].role,a.saved.previousEyes))
-      MmdRawPose(a.bones[j].transform,(slot.edited||s.editing?a.playbackProfile:a.profile).bones[j].localPos,pose.localRot[j]);
+    const bool isEditorActor=a.member.animator==g_charAnimator;
+    if(isEditorActor&&(a.saved.humanBoneForAll.size()!=a.bones.size()||
+                       a.saved.humanBoneMapRev!=s_bonesRev||
+                       a.saved.humanBoneMapCount!=s_humanBoneCount))
+      MmdSquadSyncHumanMapping(a);
+    if(isEditorActor&&a.saved.rootHumanBone>=0&&a.saved.rootHumanBone<s_humanBoneCount&&
+       s_humanBones[a.saved.rootHumanBone].transform==a.saved.root) {
+      s_humanBones[a.saved.rootHumanBone].localPos=GetBoneLocalPos(a.saved.root);
+      s_humanBones[a.saved.rootHumanBone].localRot=GetBoneLocalRot(a.saved.root);
+    }
+    const auto &posProfile=(slot.edited||s.editing)?a.playbackProfile:a.profile;
+    for(size_t j=1;j<pose.write.size()&&j<a.bones.size();++j) {
+      const int role=a.profile.bones[j].role;
+      if(!pose.writeBone(j,role,a.saved.previousEyes))continue;
+      const auto &pos=posProfile.bones[j].localPos;
+      MmdRawPose(a.bones[j].transform,pos,pose.localRot[j]);
+      if(isEditorActor&&j<a.saved.humanBoneForAll.size()) {
+        int h=a.saved.humanBoneForAll[j];
+        if(h>=0&&h<s_humanBoneCount&&s_humanBones[h].transform==a.bones[j].transform) {
+          s_humanBones[h].localPos=pos;
+          s_humanBones[h].localRot=pose.localRot[j];
+        }
+      }
+    }
     a.saved.previousEyes=pose.eyeDriven;
     if(slot.edited||s.editing)for(size_t i=0;i<a.nativeScaleTracks.size();++i)if(a.nativeScaleTracks[i])
       MmdSquadScale(a,int(i),a.playbackProfile.bones[i].localScale);
-    // Preserve the editor's snapshot for saving a paused squad pose.
-    if(a.member.animator==g_charAnimator)CapturePoseSnapshot();
+    const auto &sample=(s.editing&&s.previewReady)?s.previewFrames[n]:a.sample;
     {SMCActorScope scope(a.face.get());
       if(a.faceGeneration!=s_faceGeneration||a.faceHierarchyReady!=s_faceHierarchy.ready||a.libraryCount!=g_mmd.faceLibrary.size()) {
         auto previous=a.faceProfile;const auto key=character_face::ModelKey(a.profile.model);
@@ -593,12 +653,12 @@ static void MmdSquadApply() {
       SMCFaceSelectProfile(a.faceProfile,a.profile.model);
       SMCMotionFrame face;face.gazeCamera=poser_gaze::motionLock;face.gazeStrength=poser_gaze::motionStrength;face.active=true;face.animator=a.member.animator;face.generation=s_faceGeneration;
       face.profile=a.faceProfile;face.settings=g_mmd.faceSettings;
-      if(s.editing)for(const auto &f:a.sample.faces)if(!a.morphs.count(f.first))a.morphs[f.first]=mmd_face_bindings::Resolve(f.first,a.faceProfile.get(),SMCManualCatalog(),g_mmd.faceSavedMappings,g_mmd.faceSavedNativeMappings);
+      if(s.editing)for(const auto &f:sample.faces)if(!a.morphs.count(f.first))a.morphs[f.first]=mmd_face_bindings::Resolve(f.first,a.faceProfile.get(),SMCManualCatalog(),g_mmd.faceSavedMappings,g_mmd.faceSavedNativeMappings);
       for(const auto &track:a.morphs) {
         const auto &map=track.second;
         float value=0;
         if(s.editing||(slot.edited&&slot.edited->hasFaces&&!slot.faceOverrides.count(track.first))) {
-          auto f=a.sample.faces.find(track.first);if(f!=a.sample.faces.end())value=f->second;
+          auto f=sample.faces.find(track.first);if(f!=sample.faces.end())value=f->second;
         } else {auto f=slot.clip.morphs.find(track.first);if(f!=slot.clip.morphs.end())value=mmd::SampleMorph(f->second,frame);}
         mmd_face_bindings::Apply(map,value,face,[&](int id) {
           return a.faceProfile&&s_characterProfile==a.faceProfile&&s_characterBinding.ready&&
@@ -608,7 +668,7 @@ static void MmdSquadApply() {
       for(int e=0;e<2;++e) {int j=a.profile.roles[21+e];if(j>=0&&pose.eyeDriven[e]) {
         face.eyeDriven[e]=true;face.eyes[e]=a.bones[j].transform;face.eyeRotation[e]=pose.localRot[j];
       }}
-      if(!s.editing||!a.sample.preserveFace){SMCMotionPublish(face);SMCGazeTick(&face);}
+      if(!s.editing||!sample.preserveFace){SMCMotionPublish(face);SMCGazeTick(&face);}
       slot.status=SMCSectionReady()?u8"身体 / 表情已就绪":u8"身体已就绪，等待表情系统";
       if(a.saved.visibility.failed)slot.status+=u8"；模型显示开关未能应用，详情见日志";
     }
@@ -645,8 +705,10 @@ static void MmdSquadApply() {
   MmdSquadSyncAudio();
 }
 static void MmdSquadLoad(int slot,bool append=false,std::filesystem::path path={}) {
-  auto &s=g_squad;if(s.active||s.pending.active||s.loading||g_mmd.session.active||g_mmd.preview||g_mmd.loading||slot<0||slot>=4)return;
-  s.loading=true;s.hotkeys=true;s_mmdClosing.store(false);HWND owner=g_gameHwnd;
+  auto &s=g_squad;
+  if(s.active||s.pending.active||s.loading||g_mmd.session.active||g_mmd.preview||g_mmd.loading||
+     s_mmdClosing.load()||RuntimeClosing()||poser_close::Closing()||slot<0||slot>=4)return;
+  s.loading=true;s.hotkeys=true;HWND owner=g_gameHwnd;
   try {s.loader=std::async(std::launch::async,[slot,append,path,owner] {
     MmdLoadResult result;result.kind=slot+(append?4:0);
     try {

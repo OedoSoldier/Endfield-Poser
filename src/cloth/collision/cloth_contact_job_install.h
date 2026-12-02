@@ -47,9 +47,9 @@ static bool ClothContactOffset(void *cls,const char *name,const char *type,int s
       cls?il2cpp_class_get_name(cls):"missing",name,type,expected,raw,flags);
   if(cls)for(void *it=nullptr,*f=nullptr;(f=il2cpp_class_get_fields(cls,&it));) {
     if(strcmp(il2cpp_field_get_name(f),name))continue;
-    auto actual=il2cpp_type_get_name(il2cpp_field_get_type(f));
+    auto actual=il2cpp_type_get_name?il2cpp_type_get_name(il2cpp_field_get_type(f)):nullptr;
     Log("[CLOTH-BONE-CONTACT-ABI] field=%s actualType=%s boxedOffset=%zu",name,actual?actual:"missing",il2cpp_field_get_offset(f));
-    if(actual)s_clothFreeName((void*)actual);
+    if(actual&&s_clothFreeName)s_clothFreeName((void*)actual);
   }
   return ClothContactInstallReject(name);
 }
@@ -75,9 +75,9 @@ static void *ClothContactValueType(const char *name,const char *full,void **asms
   for(void *it=nullptr,*cls=nullptr;(cls=il2cpp_class_get_nested_types(parent,&it));) {
       if(!cls || strcmp(il2cpp_class_get_name(cls),name))continue;
       if(!CollisionType(il2cpp_class_get_type(cls),full)) {
-        auto actual=il2cpp_type_get_name(il2cpp_class_get_type(cls));
+        auto actual=il2cpp_type_get_name?il2cpp_type_get_name(il2cpp_class_get_type(cls)):nullptr;
         Log("[CLOTH-BONE-CONTACT-ABI] check=declaring-type expected=%s actual=%s",full,actual?actual:"missing");
-        if(actual)s_clothFreeName((void*)actual);continue;
+        if(actual&&s_clothFreeName)s_clothFreeName((void*)actual);continue;
       }
       if(found){ClothContactInstallReject("ambiguous-declaring-type");return nullptr;}found=cls;
   }

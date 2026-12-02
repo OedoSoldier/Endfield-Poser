@@ -1,6 +1,10 @@
 #pragma once
 
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
 #include <windows.h>
+#include <atomic>
 #include <mutex>
 // Serialize GUI and HTTP pose access; recursive for shared control entrypoints.
 static std::recursive_mutex g_poseMutex;
@@ -62,13 +66,12 @@ void Log(const char *fmt, ...) {
 static int SafeOff(int resolved, int fallback, const char *name) {
   if (resolved >= 0)
     return resolved;
-  static unsigned s_warnedMask = 0;
+  static std::atomic<unsigned> s_warnedMask{0};
   unsigned h = 0;
   for (const char *p = name; *p; p++)
     h = h * 31 + (unsigned)*p;
   unsigned bit = 1u << (h & 31);
-  if (!(s_warnedMask & bit)) {
-    s_warnedMask |= bit;
+  if (!(s_warnedMask.fetch_or(bit, std::memory_order_relaxed) & bit)) {
     Log("[WARN] Using fallback offset 0x%X for %s (dynamic resolution failed)",
         fallback, name);
   }

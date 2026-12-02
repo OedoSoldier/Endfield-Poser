@@ -80,18 +80,11 @@ static bool ClothFinishConsumers(void *parent) {
     {391,0xf2dca4ccc7db291aULL},{399,0xba22afcaf33b9c40ULL},
     {493,0x6ecb37e1ab227219ULL},{490,0xf437fe6cc89b05f0ULL},
     {614,0xba8679d9c0b72dfaULL},{610,0xac2994c4cf02be85ULL}};
-  auto module=GetModuleHandleW(L"lib_burst_generated.dll");auto base=(unsigned char*)module;
-  if(!ClothLayerSpan(module,base,sizeof(IMAGE_DOS_HEADER)))return false;auto dos=(const IMAGE_DOS_HEADER*)base;
-  if(dos->e_magic!=IMAGE_DOS_SIGNATURE||dos->e_lfanew<0||dos->e_lfanew>4096)return false;
-  auto nt=(const IMAGE_NT_HEADERS64*)(base+dos->e_lfanew);
-  if(!ClothLayerSpan(module,nt,sizeof(*nt))||nt->Signature!=IMAGE_NT_SIGNATURE||nt->FileHeader.Machine!=IMAGE_FILE_MACHINE_AMD64||
-      nt->OptionalHeader.Magic!=IMAGE_NT_OPTIONAL_HDR64_MAGIC||nt->OptionalHeader.NumberOfRvaAndSizes<=IMAGE_DIRECTORY_ENTRY_EXCEPTION)return false;
-  const size_t size=nt->OptionalHeader.SizeOfImage;const auto dir=nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_EXCEPTION];
-  if(size<4096||size>64*1024*1024||!dir.VirtualAddress||dir.VirtualAddress>=size||dir.Size>size-dir.VirtualAddress||
-      dir.Size<sizeof(RUNTIME_FUNCTION)||dir.Size%sizeof(RUNTIME_FUNCTION)||dir.Size/sizeof(RUNTIME_FUNCTION)>65536||
-      !ClothLayerSpan(module,base+dir.VirtualAddress,dir.Size))return false;
-  const auto entries=(const RUNTIME_FUNCTION*)(base+dir.VirtualAddress);unsigned matches[12]{};
-  for(size_t n=0;n<dir.Size/sizeof(RUNTIME_FUNCTION);++n) {
+  auto module=GetModuleHandleW(L"lib_burst_generated.dll");
+  const RUNTIME_FUNCTION *entries=nullptr;size_t entryCount=0,size=0;
+  if(!ClothLayerExceptionTable(module,entries,entryCount,size))return false;
+  auto base=(unsigned char*)module;unsigned matches[12]{};
+  for(size_t n=0;n<entryCount;++n) {
     const auto &f=entries[n];if(f.BeginAddress>=f.EndAddress||f.EndAddress>size)return false;
     for(unsigned k=0;k<12;++k) {
       const auto &current=s_clothInputBoundary1125?poser_cloth_optional::FinishBurst1125[k]:poser_cloth_optional::FinishBurst163[k];

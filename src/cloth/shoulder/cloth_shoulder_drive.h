@@ -4,14 +4,9 @@
 #include <memory>
 struct ClothShoulderContactRuntime;
 static void ClothShoulderContactRelease();
-static thread_local unsigned s_clothShoulderPoseReadDepth=0;
-static bool ClothShoulderReadOnlyPoseActive(){return s_clothShoulderPoseReadDepth!=0;}
 static bool ClothShoulderInvokePoseReader(void *method,void *self,void **args,void *&result) {
   if(!ClothOnMainThread())return false;
-  ++s_clothShoulderPoseReadDepth;bool ok=false;
-  __try {ok=ClothInvoke(method,self,args,result);}
-  __finally {--s_clothShoulderPoseReadDepth;}
-  return ok;
+  return ClothInvoke(method,self,args,result);
 }
 struct ClothShoulderControl {
   ClothRef bone{},parent{};
@@ -146,8 +141,12 @@ static bool ClothShoulderReaderPrepare() {
     for(int side=0;side<2;++side)for(int k=0;k<7;++k){const std::string wanted=std::string(side?"Right ":"Left ")+eiem_cloth_shoulder::FeatureNames[k];
       if(wanted==value){if(s.feature[side][k]>=0)return false;s.feature[side][k]=int(n);}}}
   for(auto &side:s.feature)for(int id:side)if(id<0)return false;
-  s.prepareStep="reader-handler-allocation";auto handler=il2cpp_object_new(cls);if(!handler||!(s.handler=il2cpp_gchandle_new(handler,false)))return false;
-  s.prepareStep="reader-handler-constructor";void *unused=nullptr,*args[]{ClothTarget(s.avatar),ClothTarget(s.root)};if(!ClothShoulderInvokePoseReader(ctor,handler,args,unused))return false;
+  s.prepareStep="reader-handler-allocation";auto handler=il2cpp_object_new(cls);
+  const uint32_t handlerHold=handler?il2cpp_gchandle_new(handler,false):0;
+  if(!handlerHold)return false;
+  s.prepareStep="reader-handler-constructor";void *unused=nullptr,*args[]{ClothTarget(s.avatar),ClothTarget(s.root)};
+  if(!ClothShoulderInvokePoseReader(ctor,handler,args,unused)){il2cpp_gchandle_free(handlerHold);return false;}
+  s.handler=handlerHold;
   s.prepareStep="reader-pose-allocation";auto pose=il2cpp_object_new(poseClass);if(!pose||!(s.pose=il2cpp_gchandle_new(pose,false)))return false;
   Log("[CLOTH-SHOULDER-DRIVE] stage=reader-ready count=%d leftChannels=%d,%d,%d,%d,%d,%d,%d rightChannels=%d,%d,%d,%d,%d,%d,%d separateReadOnlyHandler=1 bodySetters=0",
       s.muscles,s.feature[0][0],s.feature[0][1],s.feature[0][2],s.feature[0][3],s.feature[0][4],s.feature[0][5],s.feature[0][6],

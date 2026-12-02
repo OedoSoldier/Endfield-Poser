@@ -118,7 +118,9 @@ static void WriteNew(const fs::path &path,const Json &doc) {
 }
 static void StartAnalysis() {
   if(vmdPath.empty()||cameraPath.empty()){Error(L"请先选择参考 VMD 和旧版 .epcamera。");return;}
-  double offset=ReadOffset();Invalidate();busy=true;UpdateButtons();Say(L"正在读取和分析…");
+  double offset=ReadOffset();Invalidate();
+  if(worker.joinable())worker.join();
+  busy=true;UpdateButtons();Say(L"正在读取和分析…");
   auto vmd=vmdPath,camera=cameraPath;
   worker=std::thread([vmd,camera,offset] {
     auto result=std::make_unique<Result>();
@@ -153,6 +155,7 @@ static void StartExport() {
   std::vector<bool> selected;
   for(size_t i=0;i<current->plan.cuts.size();++i)selected.push_back(ListView_GetCheckState(GetDlgItem(window,List),int(i))!=0);
   auto path=Choose(true,false);if(path.empty())return;
+  if(worker.joinable())worker.join();
   busy=true;UpdateButtons();Say(L"正在另存修复镜头…");
   // The UI cannot replace the immutable analysis until this worker completes.
   worker=std::thread([path,selected] {
@@ -225,7 +228,7 @@ static LRESULT CALLBACK Proc(HWND h,UINT msg,WPARAM wp,LPARAM lp) {
       UpdateButtons();return 0;
     }
     case WM_CLOSE:if(busy){Say(L"正在处理文件，请完成后再关闭窗口。");return 0;}DestroyWindow(h);return 0;
-    case WM_DESTROY:if(font)DeleteObject(font);PostQuitMessage(0);return 0;
+    case WM_DESTROY:if(font){DeleteObject(font);font=nullptr;}PostQuitMessage(0);return 0;
     }
   } catch(const std::exception &e){busy=false;Say(Wide(e.what()));UpdateButtons();Error(Wide(e.what()));}
   return DefWindowProcW(h,msg,wp,lp);

@@ -1,8 +1,9 @@
-param(
+﻿param(
   [string]$Key = "",      # 按键名：F12 / TAB / ESC / H / 1..9 / A..Z
   [int]$X = -1,           # 鼠标点击 X（-1 则不点击）
   [int]$Y = -1,           # 鼠标点击 Y
-  [string]$Button = "left"
+  [string]$Button = "left",
+  [string]$ProcessName = ""
 )
 
 Add-Type @'
@@ -15,10 +16,18 @@ public class Inp {
   [DllImport("user32.dll")] public static extern uint SendInput(uint n, INPUT[] p, int cb);
   [StructLayout(LayoutKind.Sequential)] public struct INPUT { public uint type; public InputUnion U; }
   [StructLayout(LayoutKind.Explicit)] public struct InputUnion {
+    [FieldOffset(0)] public MOUSEINPUT mi;
     [FieldOffset(0)] public KEYBDINPUT ki;
+    [FieldOffset(0)] public HARDWAREINPUT hi;
+  }
+  [StructLayout(LayoutKind.Sequential)] public struct MOUSEINPUT {
+    public int dx; public int dy; public uint mouseData; public uint dwFlags; public uint time; public UIntPtr dwExtraInfo;
   }
   [StructLayout(LayoutKind.Sequential)] public struct KEYBDINPUT {
     public ushort wVk; public ushort wScan; public uint dwFlags; public uint time; public UIntPtr dwExtraInfo;
+  }
+  [StructLayout(LayoutKind.Sequential)] public struct HARDWAREINPUT {
+    public uint uMsg; public ushort wParamL; public ushort wParamH;
   }
   public const uint INPUT_KEYBOARD = 1;
   public const uint KEYEVENTF_KEYUP = 0x0002;
@@ -37,7 +46,18 @@ function VkOf([string]$name) {
   }
 }
 
-$game = Get-Process -Name 'Endfield*' -ErrorAction SilentlyContinue | Select-Object -First 1
+$game = if ($ProcessName) {
+  Get-Process -Name $ProcessName -ErrorAction SilentlyContinue |
+    Where-Object { $_.MainWindowHandle -ne 0 } | Select-Object -First 1
+} else {
+  $exact = Get-Process -Name 'Endfield' -ErrorAction SilentlyContinue |
+    Where-Object { $_.MainWindowHandle -ne 0 } | Select-Object -First 1
+  if ($exact) { $exact } else {
+    Get-Process -Name 'Endfield*' -ErrorAction SilentlyContinue |
+      Where-Object { $_.ProcessName -notlike '*Poser*' -and $_.MainWindowHandle -ne 0 } |
+      Select-Object -First 1
+  }
+}
 if ($game) {
   [Inp]::SetForegroundWindow($game.MainWindowHandle) | Out-Null
   Start-Sleep -Milliseconds 300
@@ -49,11 +69,11 @@ if ($Key) {
     $in = New-Object Inp+INPUT
     $in.type = [Inp]::INPUT_KEYBOARD
     $in.U.ki.wVk = $vk
-    $arr = @($in)
-    [Inp]::SendInput(1, $arr, [Runtime.InteropServices.Marshal]::SizeOf([type][Inp+INPUT])) | Out-Null
+    $cb = [Runtime.InteropServices.Marshal]::SizeOf([type][Inp+INPUT])
+    [Inp]::SendInput(1, @($in), $cb) | Out-Null
     Start-Sleep -Milliseconds 50
     $in.U.ki.dwFlags = [Inp]::KEYEVENTF_KEYUP
-    [Inp]::SendInput(1, $arr, [Runtime.InteropServices.Marshal]::SizeOf([type][Inp+INPUT])) | Out-Null
+    [Inp]::SendInput(1, @($in), $cb) | Out-Null
     Write-Host "sent key $Key (vk=0x$($vk.ToString('X')))"
   } else {
     Write-Host "unknown key: $Key"

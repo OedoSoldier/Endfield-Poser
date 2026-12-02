@@ -14,7 +14,9 @@ inline bool Copy(const void *from,void *to,size_t bytes) {
 inline bool Type(void *type,const char *expected) {
   if(!type||!il2cpp_type_get_name||!hGA)return false;
   using Free=void(*)(void*);
-  static auto release=reinterpret_cast<Free>(GetProcAddress(hGA,"il2cpp_free"));
+  static HMODULE cachedModule=nullptr;
+  static Free release=nullptr;
+  if(cachedModule!=hGA){cachedModule=hGA;release=reinterpret_cast<Free>(GetProcAddress(hGA,"il2cpp_free"));}
   if(!release)return false;
   const char *name=il2cpp_type_get_name(type);
   bool equal=name&&!strcmp(name,expected);if(name)release(const_cast<char*>(name));return equal;

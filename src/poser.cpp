@@ -40,23 +40,19 @@
 // 面板里的「打开日志」：弹资源管理器并选中 poser_log.txt —— 让非技术用户
 // 一步就能把日志拖给作者（路径：<游戏目录>\plugin\poser_log.txt）
 static void OpenLogInExplorer() {
-  char path[MAX_PATH] = {};
-  HMODULE m = GetModuleHandleA("poser.dll");
-  if (!m || !GetModuleFileNameA(m, path, MAX_PATH))
+  const auto logPath = PoserFilePath(L"poser_log.txt");
+  if (logPath.empty())
     return;
-  char *slash = strrchr(path, '\\');
-  if (!slash)
-    return;
-  *slash = 0; // ...\plugin
-  char cmd[MAX_PATH + 64] = {};
-  snprintf(cmd, sizeof(cmd), "explorer.exe /select,\"%s\\poser_log.txt\"", path);
-  Log("[POSER] open log folder: %s", path);
-  WinExec(cmd, SW_SHOWNORMAL);
+  const std::wstring args = L"/select,\"" + logPath + L"\"";
+  Log("[POSER] open log folder: %s", RuntimePathUtf8(logPath).c_str());
+  ShellExecuteW(nullptr, L"open", L"explorer.exe", args.c_str(), nullptr,
+                SW_SHOWNORMAL);
 }
 
 static void RefreshCharacterBones();
 static void RequestToolClose();
 static void ToolCloseMaintenance();
+static std::atomic<bool> g_pluginEnabled{true};
 
 #include "game/blender_bridge.h"
 static void DrawBlenderSquadControls() {
@@ -115,19 +111,40 @@ static AP_PluginInfo g_info = {
 
 APPLEPIE_PLUGIN_EXPORT AP_PluginInfo *AP_GetPluginInfo() { return &g_info; }
 static std::mutex g_pluginLifecycleMutex;
-static std::atomic<bool> g_pluginEnabled{true};
-static bool g_pluginInitialized = false;
+static std::atomic<bool> g_pluginInitialized{false};
+static std::atomic<bool> g_guiStartRequested{false};
+static void TryStartEnabledGuiLocked() {
+  if (!g_guiStartRequested.load(std::memory_order_acquire) ||
+      !g_pluginInitialized.load(std::memory_order_acquire) ||
+      !g_pluginEnabled.load(std::memory_order_acquire) ||
+      RuntimeClosing() || poser_close::Closing())
+    return;
+  if (g_guiRunning.load(std::memory_order_acquire)) {
+    g_guiStartRequested.store(false, std::memory_order_release);
+    return;
+  }
+  if (!ReapStoppedGuiThreads())
+    return;
+  s_mmdClosing.store(false);
+  poser_blender::closing.store(false);
+  g_guiStartRequested.store(false, std::memory_order_release);
+  StartGuiThread();
+}
 APPLEPIE_PLUGIN_EXPORT bool AP_PluginEnable() {
   std::lock_guard<std::mutex> lock(g_pluginLifecycleMutex);
   if (RuntimeClosing() || poser_close::Closing()) return false;
-  g_pluginEnabled = true;
-  if (g_pluginInitialized) StartGuiThread();
+  g_pluginEnabled.store(true, std::memory_order_release);
+  g_guiStartRequested.store(true, std::memory_order_release);
+  TryStartEnabledGuiLocked();
   return true;
 }
 APPLEPIE_PLUGIN_EXPORT bool AP_PluginDisable() {
   std::lock_guard<std::mutex> lock(g_pluginLifecycleMutex);
-  g_pluginEnabled = false;
-  if (g_pluginInitialized) StopGuiThread();
+  g_pluginEnabled.store(false, std::memory_order_release);
+  g_guiStartRequested.store(false, std::memory_order_release);
+  s_mmdClosing.store(true);
+  poser_blender::closing.store(true);
+  if (g_pluginInitialized.load(std::memory_order_acquire)) StopGuiThread();
   return true;
 }
 APPLEPIE_PLUGIN_EXPORT bool AP_ReloadConfig() { return !poser_close::Closing() && LoadPoserConfig(); }
@@ -158,17 +175,6 @@ static int CursorLockState() {
     return boxed ? *(int *)((char *)boxed + 16) : 0;
   } __except (1) {
     return 0;
-  }
-}
-
-static bool CursorVisible() {
-  if (!g_cursor_get_visible)
-    return true;
-  __try {
-    void *boxed = Invoke(g_cursor_get_visible, nullptr);
-    return boxed ? *(bool *)((char *)boxed + 16) : true;
-  } __except (1) {
-    return true;
   }
 }
 
@@ -224,9 +230,7 @@ static void UpdateOverlayCursor() {
     // 面板/关节才吃鼠标。
     {
       int lockNow = CursorLockState();
-      bool visNow = CursorVisible();
       g_cursorFreeNow = (lockNow == 0); // 0 = CursorLockMode.None
-      (void)visNow;
       // 系统光标被游戏隐藏时补一个软光标（Windows 的显示计数按线程算，指针压在
       // 游戏窗口上时可能画不出来）；游戏自己显示了就不重复画。
       bool osShown = false;
@@ -481,7 +485,7 @@ static void DrawPoserGuiBody() {
       ImGui::SetTooltip(u8"\u9ed8\u8ba4\u53ea\u663e\u793a\u4e3b\u8981\u9aa8\u9abc\uff1b\u52fe\u9009\u540e\u53e0\u52a0\u5c42\u5c55\u793a/\u53ef\u62fe\u53d6\u6240\u6709\u9aa8\u9abc\uff08\u542b\u624b\u6307\u7b49\uff09\uff0c\u7528\u4e8e\u7cbe\u7ec6\u5fae\u8c03\u3002");
     if (g_fullBones && s_allBones.empty())
       RebuildAllBones();
-    if (!g_fullBones && FindTransformIndex(g_selectedTransform) < 0)
+    if (!g_fullBones && g_selectedTransform && FindTransformIndex(g_selectedTransform) < 0)
       SelectTransform(nullptr, nullptr);
     ImGui::Separator();
     ImGui::Checkbox(u8"MMD 播放器", &g_mmd.show);
@@ -692,27 +696,50 @@ static void OnGuiShutdownRestore() {
   // During game shutdown its objects are being destroyed, not handed back to
   // gameplay. Avoid restoration, import joins or reattaching to a closing VM.
   if (RuntimeClosing()) {Log("[EXIT] editor stopped; skipped game-object restoration");return;}
+  decltype(g_mmd.loader) mmdLoader;
+  decltype(g_squad.loader) squadLoader;
+  decltype(g_mmd.faceLoader) faceLoader;
+  decltype(poser_blender::BeginShutdownTakeLoader()) blenderLoader;
   {
-  std::lock_guard<std::recursive_mutex> lock(g_poseMutex);
-  RuntimeThreadScope runtime;
-  if (!runtime.ready) return;
-  mmd_camera::SetFixed(false);
-  poser_capture::Cancel();
-  first_person::Disable();
-  MmdStop();
-  s_mmdClosing.store(true);
-  poser_blender::Shutdown();
-  if(HWND dialog=s_mmdDialog.load()) PostMessageW(dialog,WM_CLOSE,0,0);
-  if(g_mmd.loading) { g_mmd.loader.wait(); g_mmd.loading=false; }
-  if(g_squad.loading) {g_squad.loader.wait();g_squad.loading=false;}
-  if(g_mmd.faceLibraryLoading) { g_mmd.faceLoader.wait(); g_mmd.faceLibraryLoading=false; }
-  if (g_frozen) {
-    Log("[POSER] shutdown: unfreeze + restore (frozen=%d)", (int)g_frozen);
-    UnfreezeCharacter();
-    RestoreBlendShapes();
+    std::lock_guard<std::recursive_mutex> lock(g_poseMutex);
+    mmd_camera::SetFixed(false);
+    poser_capture::Cancel();
+    first_person::Disable();
+    s_mmdClosing.store(true);
+    blenderLoader = poser_blender::BeginShutdownTakeLoader();
+    if(HWND dialog=s_mmdDialog.load()) PostMessageW(dialog,WM_CLOSE,0,0);
+    if(g_mmd.loading) { mmdLoader = std::move(g_mmd.loader); g_mmd.loading = false; }
+    if(g_squad.loading) { squadLoader = std::move(g_squad.loader); g_squad.loading = false; }
+    if(g_mmd.faceLibraryLoading) {
+      faceLoader = std::move(g_mmd.faceLoader);
+      g_mmd.faceLibraryLoading = false;
+      if(g_mmd.faceLibrary.empty()) g_mmd.faceLibraryStarted = false;
+    }
+    poser_blender::restoreFixed = false;
+    RuntimeThreadScope runtime;
+    if (runtime.ready) {
+      poser_blender::End();
+      MmdStop();
+      poser_blender::fixedReferences.reset();
+    }
   }
-  ReleaseAllGrips(); // 后台还冻结着的角色也要把写者还回去
-  SMCReleaseFreeze();
+  // Wait on background loaders without holding g_poseMutex or RuntimeThreadScope.
+  if (blenderLoader.valid()) blenderLoader.wait();
+  if (mmdLoader.valid()) mmdLoader.wait();
+  if (squadLoader.valid()) squadLoader.wait();
+  if (faceLoader.valid()) faceLoader.wait();
+  if (RuntimeClosing() || poser_close::Closing()) return;
+  {
+    std::lock_guard<std::recursive_mutex> lock(g_poseMutex);
+    RuntimeThreadScope runtime;
+    if (!runtime.ready) return;
+    if (g_frozen) {
+      Log("[POSER] shutdown: unfreeze + restore (frozen=%d)", (int)g_frozen);
+      UnfreezeCharacter();
+      RestoreBlendShapes();
+    }
+    ReleaseAllGrips(); // 后台还冻结着的角色也要把写者还回去
+    SMCReleaseFreeze();
   }
   // Let the normal game callback finish cloth restoration without holding the
   // pose lock or issuing Unity cloth commands from the overlay thread.
@@ -728,7 +755,8 @@ static void OnGuiShutdownRestore() {
 
 static void RequestToolClose() {
   if(!poser_close::state.request())return;
-  g_pluginEnabled=false;g_webRunning=false;g_hotkeyPollRun=0;
+  g_pluginEnabled=false;g_guiStartRequested.store(false,std::memory_order_release);
+  g_webRunning=false;InterlockedExchange(&g_hotkeyPollRun,0);
   poser_clean_view::Request(poser_clean_view::Visible);
   poser_capture::Cancel();
   InterlockedExchange(&g_mmdHotkeyRequests,0);TakeHotkeyFreeze();
@@ -744,7 +772,7 @@ static bool ToolAttachmentsRestored() {
   if(mmd_camera::restorePending.load()||mmd_camera::fixedHolding.load()||first_person::headHolding.load()||
       !s_mmdVisibilityRetired.empty()||mmd_visibility::CullingPending()||!g_frozenGrips.empty())return false;
   for(unsigned slot=0;slot<ClothActorCount;++slot) {
-    if(!s_ClothActorRequest.values[slot]&&!s_clothActors.values[slot])continue;
+    if(!s_ClothActorRequest.TryAt(slot)&&!s_clothActors.TryAt(slot))continue;
     ClothActorScope scope(slot);
     if(ClothActorEngaged(slot)||ClothBonePending()||ClothBoneLeased()||
         ClothAttachmentPending()||ClothCalfPending())return false;
@@ -758,14 +786,43 @@ static DWORD WINAPI ToolCloseWorker(LPVOID) {
   HMODULE retained=nullptr;
   GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS|GET_MODULE_HANDLE_EX_FLAG_PIN,
       reinterpret_cast<LPCWSTR>(&ToolCloseWorker),&retained);
-  poser_blender::Shutdown();
-  if(g_mmd.loading){g_mmd.loader.wait();g_mmd.loading=false;}
-  if(g_squad.loading){g_squad.loader.wait();g_squad.loading=false;}
-  if(g_mmd.faceLibraryLoading){g_mmd.faceLoader.wait();g_mmd.faceLibraryLoading=false;}
-  StopGuiThread();
-  for(HANDLE *handle:{&g_guiThreadHandle,&g_hotkeyThreadHandle,&g_webThreadHandle}) {
-    if(*handle){WaitForSingleObject(*handle,INFINITE);CloseHandle(*handle);*handle=nullptr;}
+  HANDLE guiHandle = nullptr, hotkeyHandle = nullptr, webHandle = nullptr;
+  {
+    std::lock_guard<std::mutex> lock(g_pluginLifecycleMutex);
+    StopGuiThread();
+    guiHandle = g_guiThreadHandle; g_guiThreadHandle = nullptr;
+    hotkeyHandle = g_hotkeyThreadHandle; g_hotkeyThreadHandle = nullptr;
+    webHandle = g_webThreadHandle; g_webThreadHandle = nullptr;
   }
+  {
+    std::lock_guard<std::mutex> lock(poser_blender::queueMutex);
+    poser_blender::closing = true;
+    for (auto &cmd : poser_blender::queue) {
+      cmd->cancelled = true;
+      cmd->result.set_value(poser_blender::Error("Plugin is closing"));
+    }
+    poser_blender::queue.clear();
+  }
+  if (HWND dialog = poser_blender::fileDialog.load())
+    PostMessageW(dialog, WM_CLOSE, 0, 0);
+  for (HANDLE handle : {guiHandle, hotkeyHandle, webHandle}) {
+    if (handle) { WaitForSingleObject(handle, INFINITE); CloseHandle(handle); }
+  }
+  decltype(poser_blender::BeginShutdownTakeLoader()) blenderLoader;
+  decltype(g_mmd.loader) mmdLoader;
+  decltype(g_squad.loader) squadLoader;
+  decltype(g_mmd.faceLoader) faceLoader;
+  {
+    std::lock_guard<std::recursive_mutex> lock(g_poseMutex);
+    blenderLoader = poser_blender::BeginShutdownTakeLoader();
+    if(g_mmd.loading){mmdLoader=std::move(g_mmd.loader);g_mmd.loading=false;}
+    if(g_squad.loading){squadLoader=std::move(g_squad.loader);g_squad.loading=false;}
+    if(g_mmd.faceLibraryLoading){faceLoader=std::move(g_mmd.faceLoader);g_mmd.faceLibraryLoading=false;}
+  }
+  if(blenderLoader.valid())blenderLoader.wait();
+  if(mmdLoader.valid())mmdLoader.wait();
+  if(squadLoader.valid())squadLoader.wait();
+  if(faceLoader.valid())faceLoader.wait();
   if(!RuntimeClosing())BeginRuntimeQuit("user-tool-close");
   while(g_runtimeAdmission.active())Sleep(10);
   const auto result=MH_DisableHook(MH_ALL_HOOKS);
@@ -785,7 +842,7 @@ static void ToolCloseMaintenance() {
     FreeGripHandle(s_editorSMC.retainedCore);s_editorSMC.retainedCore=0;
     g_charStates.clear();
     for(unsigned slot=0;slot<ClothActorCount;++slot) {
-      if(!s_ClothActorRequest.values[slot]&&!s_clothActors.values[slot])continue;
+      if(!s_ClothActorRequest.TryAt(slot)&&!s_clothActors.TryAt(slot))continue;
       ClothActorScope scope(slot);ClothRequestPlayback(false);ClothRelease("user-tool-close");
     }
     Log("[TOOL-CLOSE] restoring; original cloth/camera callbacks retained until ready");
@@ -832,120 +889,151 @@ static void PoseApplyExtras(const PoseDoc &doc) {
 // 命令：toggle / freeze / tpose / reset
 static void ProcessControlFileBody() {
   // File polling itself must not keep a managed runtime thread registered.
-  if (RuntimeClosing() || poser_close::Closing() || GetFileAttributesW(PoserFilePath(L"poser_control.txt").c_str())==INVALID_FILE_ATTRIBUTES) return;
+  if (RuntimeClosing() || poser_close::Closing()) return;
+  static ULONGLONG s_nextControlPoll = 0;
+  const ULONGLONG now = GetTickCount64();
+  if (now < s_nextControlPoll) return;
+  const std::wstring controlPath = PoserFilePath(L"poser_control.txt");
+  if (controlPath.empty() || GetFileAttributesW(controlPath.c_str()) == INVALID_FILE_ATTRIBUTES) {
+    s_nextControlPoll = now + 50;
+    return;
+  }
+  s_nextControlPoll = 0;
+
   std::lock_guard<std::recursive_mutex> lock(g_poseMutex);
   RuntimeThreadScope runtime;
   if (!runtime.ready) return;
-  FILE *f = OpenPoserFile(L"poser_control.txt", L"r");
-  if (!f)
-    return;
-  char line[32768];
-  while (fgets(line, sizeof(line), f)) {
-    if(poser_close::Closing())break;
-    if(strlen(line)>=3 && memcmp(line,"\xef\xbb\xbf",3)==0)
-      memmove(line,line+3,strlen(line+3)+1);
-    char *e = line + strlen(line) - 1;
-    while (e > line && (*e == '\n' || *e == '\r' || *e == ' '))
-      *e-- = 0;
-    if (!*line)
-      continue;
-    if(strcmp(line,"close_poser")==0){RequestToolClose();break;}
-    if (!poser_agreement::Allowed() && strcmp(line, "toggle") != 0) {
-      Log("[CTRL] command ignored: user agreement required");
-      continue;
-    }
-    if (strncmp(line, "squad_load ", 11) == 0) {
-      char *path=nullptr;int slot=int(strtol(line+11,&path,10));
-      if(path&&*path==' '&&slot>=1&&slot<=4)MmdSquadLoad(slot-1,false,std::filesystem::u8path(path+1));
-    } else if (strncmp(line,"squad_copy ",11)==0) {
-      MmdSquadCopyToAll(atoi(line+11)-1);
-    } else if (strncmp(line,"squad_seek ",11)==0) {
-      MmdSquadSeek(atof(line+11)/30.);
-    } else if (strcmp(line,"squad_play")==0) {
-      g_squad.hotkeys=true;MmdSquadCommand(0);
-    } else if (strcmp(line,"squad_pause")==0) {
-      MmdSquadCommand(1);
-    } else if (strcmp(line,"squad_stop")==0) {
-      g_squad.hotkeys=true;MmdSquadCommand(2);
-    } else if (strcmp(line,"squad_refresh")==0) {
-      g_squad.refresh=true;g_squad.show=true;
-    } else if (strcmp(line,"squad_line")==0) {
-      for(int i=0;i<4;++i)g_squad.slots[i].offset={float(i)-1.5f,0,0};
-    } else if (strncmp(line, "mmd_load ", 9) == 0) {
-      MmdBeginLoad(0, std::filesystem::u8path(line + 9));
-    } else if (strncmp(line, "mmd_append ", 11) == 0) {
-      MmdBeginLoad(1, std::filesystem::u8path(line + 11));
-    } else if (strncmp(line, "mmd_pmx ", 8) == 0) {
-      MmdBeginLoad(2, std::filesystem::u8path(line + 8));
-    } else if (strncmp(line, "mmd_rig_load ", 13) == 0) {
-      MmdBeginLoad(3, std::filesystem::u8path(line + 13));
-    } else if (strncmp(line, "mmd_rig_save ", 13) == 0) {
-      MmdBeginLoad(4, std::filesystem::u8path(line + 13));
-    } else if (strncmp(line, "mmd_music ", 10) == 0) {
-      MmdBeginLoad(5, std::filesystem::u8path(line + 10));
-    } else if (strcmp(line, "mmd_play") == 0) {
-      MmdPlaybackCommand(0);
-    } else if (strcmp(line, "mmd_pause") == 0) {
-      MmdPlaybackCommand(1);
-    } else if (strcmp(line, "mmd_stop") == 0) {
-      MmdPlaybackCommand(2);
-    } else if (strcmp(line, "mmd_reset") == 0) {
-      MmdPlaybackCommand(3);
-    } else if (strcmp(line, "mmd_calibrate_preview") == 0) {
-      MmdBeginCalibration();
-    } else if (strcmp(line, "mmd_calibrate_confirm") == 0) {
-      MmdConfirmCalibration();
-    } else if (strcmp(line, "mmd_calibrate_auto") == 0) {
-      if (!g_mmd.session.active && !g_mmd.loading && !MmdSquadBusy()) {
-        g_mmd.profileRevision = -1;
-        MmdPrepareProfile();
-      }
-    } else if (strncmp(line, "mmd_seek ", 9) == 0) {
-      if(MmdSquadBusy()) {MmdSquadSeek(atof(line+9)/30.);continue;}
-      if(!g_mmd.session.active) MmdStart();
-      if(MmdOwnsPose()) {MmdSeek(atof(line+9)/30.);MmdApplyFrame();}
-    } else if (strcmp(line, "toggle") == 0) {
-      g_guiVisible = !g_guiVisible;
-      Log("[CTRL] file toggle -> %d", (int)g_guiVisible);
-    } else if (strcmp(line, "freeze") == 0) {
-      if(MmdOwnsPose() || g_mmd.session.active || g_mmd.preview) {MmdStop();UnfreezeCharacter();RestoreBlendShapes();continue;}
-      if (g_frozen) {
-        UnfreezeCharacter();
-        RestoreBlendShapes();
-      } else {
-        FreezeCharacter();
-      }
-    } else if (strcmp(line, "tpose") == 0) {
-      if(!MmdOwnsPose()) ApplyTPose();
-    } else if (strcmp(line, "reset") == 0) {
-      if(!MmdOwnsPose()) ApplyPoseSnapshot();
-    } else if (strncmp(line, "select ", 7) == 0) {
-      const char *boneName = line + 7;
-      if (SelectBoneByName(boneName))
-        Log("[CTRL] selected bone '%s' -> idx %d", boneName, g_selectedBone);
+
+  std::vector<std::string> commands;
+  {
+    FILE *f = _wfopen(controlPath.c_str(), L"r");
+    if (!f)
+      return;
+    std::string buf(32768, '\0');
+    while (fgets(buf.data(), int(buf.size()), f)) {
+      if (!commands.empty() && !commands.back().empty() && commands.back().back() != '\n')
+        commands.back() += buf.c_str();
       else
-        Log("[CTRL] bone not found: '%s'", boneName);
-    } else if (strcmp(line, "bones") == 0) {
-      Log("[CTRL] %d human bones:", s_humanBoneCount);
-      for (int i = 0; i < s_humanBoneCount; i++)
-        Log("[CTRL]   [%d] name='%s' human=%s", i, s_humanBones[i].name,
-            HumanBoneName(s_humanBones[i].humanBone));
-    } else {
-      Log("[CTRL] unknown command: %s", line);
+        commands.emplace_back(buf.c_str());
     }
+    fclose(f);
+    _wremove(controlPath.c_str());
   }
-  fclose(f);
-  _wremove(PoserFilePath(L"poser_control.txt").c_str());
+  try {
+    for (std::string &cmd : commands) {
+      if (poser_close::Closing()) break;
+      if (cmd.size() >= 3 && memcmp(cmd.data(), "\xef\xbb\xbf", 3) == 0)
+        cmd.erase(0, 3);
+      while (!cmd.empty() &&
+             (cmd.back() == '\n' || cmd.back() == '\r' || cmd.back() == ' '))
+        cmd.pop_back();
+      if (cmd.empty())
+        continue;
+      const char *line = cmd.c_str();
+      if (strcmp(line, "close_poser") == 0) { RequestToolClose(); break; }
+      if (!poser_agreement::Allowed() && strcmp(line, "toggle") != 0) {
+        Log("[CTRL] command ignored: user agreement required");
+        continue;
+      }
+      if (strncmp(line, "squad_load ", 11) == 0) {
+        char *path = nullptr; int slot = int(strtol(line + 11, &path, 10));
+        if (path && *path == ' ' && slot >= 1 && slot <= 4) MmdSquadLoad(slot - 1, false, std::filesystem::u8path(path + 1));
+      } else if (strncmp(line, "squad_copy ", 11) == 0) {
+        MmdSquadCopyToAll(atoi(line + 11) - 1);
+      } else if (strncmp(line, "squad_seek ", 11) == 0) {
+        double frame = strtod(line + 11, nullptr);
+        if (std::isfinite(frame)) MmdSquadSeek(frame / 30.);
+      } else if (strcmp(line, "squad_play") == 0) {
+        g_squad.hotkeys = true; MmdSquadCommand(0);
+      } else if (strcmp(line, "squad_pause") == 0) {
+        MmdSquadCommand(1);
+      } else if (strcmp(line, "squad_stop") == 0) {
+        g_squad.hotkeys = true; MmdSquadCommand(2);
+      } else if (strcmp(line, "squad_refresh") == 0) {
+        g_squad.refresh = true; g_squad.show = true;
+      } else if (strcmp(line, "squad_line") == 0) {
+        for (int i = 0; i < 4; ++i) g_squad.slots[i].offset = {float(i) - 1.5f, 0, 0};
+      } else if (strncmp(line, "mmd_load ", 9) == 0) {
+        MmdBeginLoad(0, std::filesystem::u8path(line + 9));
+      } else if (strncmp(line, "mmd_append ", 11) == 0) {
+        MmdBeginLoad(1, std::filesystem::u8path(line + 11));
+      } else if (strncmp(line, "mmd_pmx ", 8) == 0) {
+        MmdBeginLoad(2, std::filesystem::u8path(line + 8));
+      } else if (strncmp(line, "mmd_rig_load ", 13) == 0) {
+        MmdBeginLoad(3, std::filesystem::u8path(line + 13));
+      } else if (strncmp(line, "mmd_rig_save ", 13) == 0) {
+        MmdBeginLoad(4, std::filesystem::u8path(line + 13));
+      } else if (strncmp(line, "mmd_music ", 10) == 0) {
+        MmdBeginLoad(5, std::filesystem::u8path(line + 10));
+      } else if (strcmp(line, "mmd_play") == 0) {
+        MmdPlaybackCommand(0);
+      } else if (strcmp(line, "mmd_pause") == 0) {
+        MmdPlaybackCommand(1);
+      } else if (strcmp(line, "mmd_stop") == 0) {
+        MmdPlaybackCommand(2);
+      } else if (strcmp(line, "mmd_reset") == 0) {
+        MmdPlaybackCommand(3);
+      } else if (strcmp(line, "mmd_calibrate_preview") == 0) {
+        MmdBeginCalibration();
+      } else if (strcmp(line, "mmd_calibrate_confirm") == 0) {
+        MmdConfirmCalibration();
+      } else if (strcmp(line, "mmd_calibrate_auto") == 0) {
+        if (!g_mmd.session.active && !g_mmd.loading && !MmdSquadBusy()) {
+          g_mmd.profileRevision = -1;
+          MmdPrepareProfile();
+        }
+      } else if (strncmp(line, "mmd_seek ", 9) == 0) {
+        double frame = strtod(line + 9, nullptr);
+        if (!std::isfinite(frame)) continue;
+        if (MmdSquadBusy()) { MmdSquadSeek(frame / 30.); continue; }
+        if (!g_mmd.session.active) MmdStart();
+        if (MmdOwnsPose()) { MmdSeek(frame / 30.); MmdApplyFrame(); }
+      } else if (strcmp(line, "toggle") == 0) {
+        g_guiVisible = !g_guiVisible;
+        Log("[CTRL] file toggle -> %d", (int)g_guiVisible);
+      } else if (strcmp(line, "freeze") == 0) {
+        if (MmdOwnsPose() || g_mmd.session.active || g_mmd.preview) { MmdStop(); UnfreezeCharacter(); RestoreBlendShapes(); continue; }
+        if (g_frozen) {
+          UnfreezeCharacter();
+          RestoreBlendShapes();
+        } else {
+          FreezeCharacter();
+        }
+      } else if (strcmp(line, "tpose") == 0) {
+        if (!MmdOwnsPose()) ApplyTPose();
+      } else if (strcmp(line, "reset") == 0) {
+        if (!MmdOwnsPose()) ApplyPoseSnapshot();
+      } else if (strncmp(line, "select ", 7) == 0) {
+        const char *boneName = line + 7;
+        if (SelectBoneByName(boneName))
+          Log("[CTRL] selected bone '%s' -> idx %d", boneName, g_selectedBone);
+        else
+          Log("[CTRL] bone not found: '%s'", boneName);
+      } else if (strcmp(line, "bones") == 0) {
+        Log("[CTRL] %d human bones:", s_humanBoneCount);
+        for (int i = 0; i < s_humanBoneCount; i++)
+          Log("[CTRL]   [%d] name='%s' human=%s", i, s_humanBones[i].name,
+              HumanBoneName(s_humanBones[i].humanBone));
+      } else {
+        Log("[CTRL] unknown command: %s", line);
+      }
+    }
+  } catch (const std::exception &e) {
+    MmdStop();
+    g_mmd.status = e.what();
+    Log("[CTRL] command failed: %s", e.what());
+  }
 }
 
 static void ProcessControlFile() {
   try { ProcessControlFileBody(); }
-  catch(const std::exception &e) { MmdStop();g_mmd.status=e.what();Log("[CTRL] command failed: %s",e.what()); }
+  catch (const std::exception &e) { Log("[CTRL] file poll failed: %s", e.what()); }
 }
 
 static void SignalGameQuit() {
   // No pose mutex, thread joins or Unity calls on the shutdown notification.
-  g_guiRunning=false;g_hotkeyPollRun=0;g_webRunning=false;
+  g_guiStartRequested.store(false,std::memory_order_release);
+  g_guiRunning=false;InterlockedExchange(&g_hotkeyPollRun,0);g_webRunning=false;
   g_frameRunning.store(false);
   // The fallback timer wakes at least every 9ms; avoid racing the GUI closing
   // its event handle by signalling it from another thread here.
@@ -1032,6 +1120,14 @@ static DWORD WINAPI InitThread(LPVOID) {
   s_clothHostEnabled=[](){return g_pluginEnabled.load();};
   s_clothHostIdle=[](){return !MmdOwnsPose()&&!MmdSquadBusy()&&!g_mmd.preview;};
   g_gameMaintenance = []() {
+    if(g_guiStartRequested.load(std::memory_order_acquire)&&
+       g_pluginInitialized.load(std::memory_order_acquire)&&
+       g_pluginEnabled.load(std::memory_order_acquire)&&
+       !g_guiRunning.load(std::memory_order_acquire)&&
+       !RuntimeClosing()&&!poser_close::Closing()) {
+      std::unique_lock<std::mutex> lifeLock(g_pluginLifecycleMutex,std::try_to_lock);
+      if(lifeLock.owns_lock())TryStartEnabledGuiLocked();
+    }
     const bool allowed=g_pluginEnabled&&poser_agreement::Allowed()&&!poser_close::Closing();
     mmd_music_mute::Tick(FrameNow(),allowed&&!g_mmdOfflineRecording&&g_mmd.muteGameMusic&&
         g_mmd.musicEnabled&&g_mmd.musicVolume>0&&g_mmd.audio.running());
@@ -1046,8 +1142,11 @@ static DWORD WINAPI InitThread(LPVOID) {
   Log("[POSER] Starting GUI thread.");
   {
     std::lock_guard<std::mutex> lock(g_pluginLifecycleMutex);
-    g_pluginInitialized = true;
-    if (g_pluginEnabled) StartGuiThread();
+    g_pluginInitialized.store(true, std::memory_order_release);
+    if (g_pluginEnabled.load(std::memory_order_acquire)) {
+      g_guiStartRequested.store(true, std::memory_order_release);
+      TryStartEnabledGuiLocked();
+    }
   }
   return 0;
 }

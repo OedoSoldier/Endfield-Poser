@@ -70,8 +70,10 @@ static bool SaveProfiles() {
     for(const auto &p:profiles)j["models"][p.first]=eye_gaze::WriteProfile(p.second);
     {std::ofstream f(temp,std::ios::binary|std::ios::trunc);f<<j.dump(2);f.flush();
       if(!f)throw std::runtime_error("Could not write gaze settings");}
-    if(!MoveFileExW(temp.c_str(),path.c_str(),MOVEFILE_REPLACE_EXISTING|MOVEFILE_WRITE_THROUGH))
+    if(!MoveFileExW(temp.c_str(),path.c_str(),MOVEFILE_REPLACE_EXISTING|MOVEFILE_WRITE_THROUGH)) {
+      DeleteFileW(temp.c_str());
       throw std::runtime_error("Could not replace gaze settings");
+    }
     profileError.clear();return true;
   } catch(const std::exception &e){profileError=u8"眼睛设置未保存，请重试";Log("[GAZE] save failed: %s",e.what());return false;}
 }
@@ -122,8 +124,8 @@ static void Release(bool restore=true,const Quat *fallback=nullptr,Context &cont
 static void Reset(bool restore=true,Context &context=editor) {
   Release(restore,nullptr,context);context={};
 }
-static void SetCamera(void *camera) {
-  if(!UnityObjAlive(camera)||!g_component_get_transform)return;
+static bool SetCamera(void *camera) {
+  if(!UnityObjAlive(camera)||!g_component_get_transform)return false;
   __try {
     void *error=nullptr,*t=il2cpp_runtime_invoke(g_component_get_transform,camera,nullptr,&error);
     Vec3 position;Quat rotation;
@@ -132,8 +134,10 @@ static void SetCamera(void *camera) {
       // Position and optical axis form one sample. A partial read must not
       // temporarily cancel a user's focus-depth offset and flicker the eyes.
       cameraPosition=position;cameraForward=NormQ(rotation)*Vec3{0,0,1};cameraTime=FrameNow();
+      return true;
     }
   } __except(1){}
+  return false;
 }
 static bool Capture(Context &context=editor) {
   auto &lease=context.lease;auto &binding=context.binding;
@@ -146,7 +150,8 @@ static bool Capture(Context &context=editor) {
   return lease.active;
 }
 static void Update(bool allowed,uint64_t generation,const Quat *fallback=nullptr,
-                   Context &context=editor,void *actor=nullptr,const eye_gaze::Settings *overrideSettings=nullptr) {
+                   Context &context=editor,void *actor=nullptr,const eye_gaze::Settings *overrideSettings=nullptr,
+                   double now=FrameNow()) {
   auto &lease=context.lease;auto &binding=context.binding;auto &status=context.status;
   const auto &settings=overrideSettings?*overrideSettings:context.settings;
   if(RuntimeClosing()){Release(false,nullptr,context);return;}
@@ -162,7 +167,6 @@ static void Update(bool allowed,uint64_t generation,const Quat *fallback=nullptr
   if(settings.mode==eye_gaze::Mode::Camera&&!binding.opticalReady) {
     Release(true,fallback,context);status=u8"缺少虹膜参考点，请使用手动方向";return;
   }
-  const double now=FrameNow();
   const bool waitingCamera=settings.mode==eye_gaze::Mode::Camera&&now-cameraTime>.5;
   // Missing one camera callback must not drop ownership and visibly reset the
   // eyes. A longer gap holds the last head-relative aim until a camera returns.

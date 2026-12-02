@@ -30,19 +30,28 @@ if (-not (Test-Path $vcvars)) {
 }
 if (-not (Test-Path $vcvars)) { throw "vcvars64.bat not found" }
 
-# ---- Windows SDK from deps ----
-$winsdkHdr = Join-Path $root 'deps\winsdk\c\Include'
-$sdkVerDir = Get-ChildItem $winsdkHdr -Directory -ErrorAction SilentlyContinue |
+# ---- Windows SDK: prefer installed SDK, fall back to deps\winsdk ----
+$sdkRoot = 'C:\Program Files (x86)\Windows Kits\10'
+$sdkVerDir = Get-ChildItem (Join-Path $sdkRoot 'Include') -Directory -ErrorAction SilentlyContinue |
+  Where-Object { (Test-Path (Join-Path $_.FullName 'um\Windows.h')) -and (Test-Path (Join-Path $sdkRoot ('Lib\' + $_.Name + '\um\x64\kernel32.lib'))) } |
   Sort-Object Name -Descending | Select-Object -First 1
-if (-not $sdkVerDir) { throw "Windows SDK headers not found under deps\winsdk" }
+if ($sdkVerDir) {
+  $sdkLibDirUm = Join-Path $sdkRoot ('Lib\' + $sdkVerDir.Name + '\um\x64')
+  $sdkLibDirUcrt = Join-Path $sdkRoot ('Lib\' + $sdkVerDir.Name + '\ucrt\x64')
+} else {
+  $sdkVerDir = Get-ChildItem (Join-Path $root 'deps\winsdk\c\Include') -Directory -ErrorAction SilentlyContinue |
+    Sort-Object Name -Descending | Select-Object -First 1
+  $sdkLibDirUm = Join-Path $root 'deps\winsdkcpp\c\um\x64'
+  $sdkLibDirUcrt = Join-Path $root 'deps\winsdkcpp\c\ucrt\x64'
+}
+if (-not $sdkVerDir) { throw 'Windows SDK not found; install the C++ Windows SDK component or run tools\setup_winsdk.ps1.' }
 $sdkInc = @(
   (Join-Path $sdkVerDir.FullName 'um'),
   (Join-Path $sdkVerDir.FullName 'shared'),
   (Join-Path $sdkVerDir.FullName 'ucrt')
-) | Where-Object { Test-Path $_ }
-$sdkIncFlags = ($sdkInc | ForEach-Object { "/I $_" }) -join ' '
-$sdkLibBase = Join-Path $root 'deps\winsdkcpp\c'
-$sdkLibFlags = "/LIBPATH:$(Join-Path $sdkLibBase 'um\x64') /LIBPATH:$(Join-Path $sdkLibBase 'ucrt\x64')"
+) | Where-Object { Test-Path -LiteralPath $_ }
+$sdkIncFlags = ($sdkInc | ForEach-Object { '/I "' + $_ + '"' }) -join ' '
+$sdkLibFlags = '/LIBPATH:"' + $sdkLibDirUm + '" /LIBPATH:"' + $sdkLibDirUcrt + '"'
 
 New-Item -ItemType Directory -Force -Path 'plugin' | Out-Null
 New-Item -ItemType Directory -Force -Path 'build\obj' | Out-Null
@@ -53,9 +62,9 @@ function Invoke-Cl([string]$CompileArgs) {
   if ($LASTEXITCODE -ne 0) { throw "cl failed: $CompileArgs" }
 }
 
-$common = "/nologo /std:c++17 /O2 /MD /EHsc /utf-8 /Fo:build\obj\ /D_CRT_SECURE_NO_WARNINGS /DWIN32_LEAN_AND_MEAN /DIMGUI_DEFINE_MATH_OPERATORS $sdkIncFlags"
+$common = "/nologo /std:c++17 /O2 /MD /EHsc /utf-8 /Fo:build\obj\ /D_CRT_SECURE_NO_WARNINGS /DWIN32_LEAN_AND_MEAN /DIMGUI_DEFINE_MATH_OPERATORS /D_DISABLE_CONSTEXPR_MUTEX_CONSTRUCTOR $sdkIncFlags"
 $mgr = $ManagerRepo.TrimEnd('\')
-$inc = "/I $mgr\src /I $mgr\deps\imgui /I $mgr\deps\minhook_lib\include $sdkIncFlags"
+$inc = "/I `"$mgr\src`" /I `"$mgr\deps\imgui`" /I `"$mgr\deps\minhook_lib\include`""
 
 Write-Host '=== Building applepie_manager.dll ==='
 $args = "$common $inc /LD " +

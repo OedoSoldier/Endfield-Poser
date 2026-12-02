@@ -358,7 +358,7 @@ struct ClothSession {
 static ClothActorBank<ClothSession> s_clothActors;
 #define s_cloth (s_clothActors.Get())
 static bool ClothActorEngaged(unsigned slot) {
-  const auto &p=s_clothActors.values[slot];
+  const auto *p=s_clothActors.TryAt(slot);
   return p && (p->active || p->releasing);
 }
 static bool ClothSquadRestoring();
@@ -675,7 +675,7 @@ static bool ClothWriteCollider(ClothColliderOriginal &c, bool restore) {
       }
     }
   }
-  c.changed = true;
+  if (!restore) c.changed = true;
   __try {
     memcpy((char *)obj + c.centerOff, &center, sizeof(center));
     memcpy((char *)obj + c.separationOff, &separation, sizeof(separation));
@@ -1392,7 +1392,7 @@ static void ClothService(bool poseSubmitted = false, ClothBoneGuard guard = null
 static void ClothServiceActors() {
   if(!ClothOnMainThread())return;
   for(unsigned slot=0;slot<ClothActorCount;++slot) {
-    if(slot && !s_ClothActorRequest.values[slot])continue;
+    if(slot && !s_ClothActorRequest.TryAt(slot))continue;
     ClothActorScope scope(slot);ClothService();
     if(slot==0)ClothPrefetchPulse();
   }
@@ -1400,9 +1400,9 @@ static void ClothServiceActors() {
 static bool ClothSquadRestoring() {
   for(unsigned slot=1;slot<ClothActorCount;++slot) {
     if(ClothActorEngaged(slot))return true;
-    const auto &bones=s_ClothActorBones.values[slot];
+    const auto *bones=s_ClothActorBones.TryAt(slot);
     if(bones)for(const auto &bone:bones->slots)if(bone.pending||bone.lease)return true;
-    const auto &shoulder=s_clothShoulderDriverActors.values[slot];
+    const auto *shoulder=s_clothShoulderDriverActors.TryAt(slot);
     if(shoulder&&shoulder->stopping)return true;
   }
   return false;

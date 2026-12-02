@@ -1,6 +1,7 @@
 #pragma once
 #include "math/mmd_audio_sync.h"
 #include <atomic>
+#include <cmath>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
@@ -73,7 +74,9 @@ DecodeWavDirect(const std::filesystem::path &path,
   while (file) {
     if (cancel && cancel->load(std::memory_order_relaxed)) return nullptr;
 
-    const uint64_t chunkHeaderPos = static_cast<uint64_t>(file.tellg());
+    const std::streampos pos = file.tellg();
+    if (pos < 0) break;
+    const uint64_t chunkHeaderPos = static_cast<uint64_t>(pos);
     if (chunkHeaderPos + 8 > riffEnd) break;
 
     char chunkId[4];
@@ -283,12 +286,18 @@ class AudioPlayer {
     // requirement.
     AudioCheck(CoIncrementMTAUsage(&comCookie_),
                "Audio COM initialization failed");
-    AudioCheck(XAudio2Create(&engine_, 0, XAUDIO2_DEFAULT_PROCESSOR),
-               "Audio output initialization failed");
-    HRESULT hr = engine_->CreateMasteringVoice(&master_);
+    HRESULT hr = XAudio2Create(&engine_, 0, XAUDIO2_DEFAULT_PROCESSOR);
+    if (FAILED(hr)) {
+      CoDecrementMTAUsage(comCookie_);
+      comCookie_ = nullptr;
+      AudioCheck(hr, "Audio output initialization failed");
+    }
+    hr = engine_->CreateMasteringVoice(&master_);
     if (FAILED(hr)) {
       engine_->Release();
       engine_ = nullptr;
+      CoDecrementMTAUsage(comCookie_);
+      comCookie_ = nullptr;
       AudioCheck(hr, "Audio output device unavailable");
     }
   }
@@ -355,6 +364,10 @@ public:
                  "Music voice creation failed");
       size_t frame = size_t(p.seconds * clip_->format.nSamplesPerSec);
       size_t byte = frame * clip_->format.nBlockAlign;
+      if (byte >= clip_->pcm.size()) {
+        stop();
+        return;
+      }
       start_ = double(frame) / clip_->format.nSamplesPerSec;
       XAUDIO2_BUFFER buffer{};
       buffer.Flags = XAUDIO2_END_OF_STREAM;
@@ -365,7 +378,9 @@ public:
     }
     AudioCheck(voice_->SetVolume((std::max)(0.f, (std::min)(1.f, volume))),
                "Music volume failed");
-    AudioCheck(voice_->SetFrequencyRatio(float(t.speed)), "Music speed failed");
+    const float speed = std::isfinite(t.speed) ? float(t.speed) : 1.f;
+    const float ratio = (std::max)(float(XAUDIO2_MIN_FREQ_RATIO), (std::min)(2.f, speed));
+    AudioCheck(voice_->SetFrequencyRatio(ratio), "Music speed failed");
     if (!running_) {
       AudioCheck(voice_->Start(), "Music playback failed");
       running_ = true;

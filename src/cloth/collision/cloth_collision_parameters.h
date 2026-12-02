@@ -1,15 +1,5 @@
 #pragma once
 static const char *CollisionModeType = "BeyondDynamicBone.ColliderCollisionConstraint.Mode";
-static const char *CollisionAngleType =
-    "BeyondDynamicBone.AngleConstraint.RestorationSerializeData";
-static bool CollisionAngleConfig(void *serialize, void *&data, int &enabled) {
-  bool value = false;
-  if (!CollisionField(serialize, "angleRestorationConstraint", CollisionAngleType, data) || !data ||
-      !ClothField(data, "useAngleRestoration", "System.Boolean", value))
-    return false;
-  enabled = value ? 1 : 0;
-  return true;
-}
 static bool CollisionProcessAngle(void *process, int &value) {
   void *box = nullptr;
   if (!il2cpp_class_from_type || !il2cpp_class_value_size || !il2cpp_field_get_flags || !process ||
@@ -41,30 +31,6 @@ static bool CollisionProcessAngle(void *process, int &value) {
     return false;
   value = b;
   return true;
-}
-static bool CollisionReferenceAssign(void *object, const char *name, const char *type,
-                                     void *expected, void *replacement, const char *phase) {
-  if (!ClothOnMainThread() || !object || !expected || !replacement ||
-      !il2cpp_field_set_value_object || !il2cpp_field_get_flags)
-    return false;
-  bool completed = false, readable = false;
-  void *current = nullptr;
-  __try {
-    auto field = CollisionFieldInfo(il2cpp_object_get_class(object), name, type);
-    if (!field || (il2cpp_field_get_flags(field) & 0x10) ||
-        !CollisionField(object, name, type, current) || current != expected)
-      return false;
-    il2cpp_field_set_value_object(object, field, replacement);
-    completed = true;
-  } __except (EXCEPTION_EXECUTE_HANDLER) {
-  }
-  readable = CollisionField(object, name, type, current);
-  const bool matched = readable && current == replacement;
-  Log("[CLOTH-CONTACT-REFERENCE] phase=%s session=%llu frame=%d object=%p field=%s expected=%p "
-      "target=%p actual=%p apiCompleted=%d slotReadable=%d matched=%d",
-      phase, (unsigned long long)s_cloth.owner.session, ClothFrame(), object, name, expected,
-      replacement, current, completed, readable, matched);
-  return completed && matched;
 }
 struct CollisionTopology {
   bool known = false;

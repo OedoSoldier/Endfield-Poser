@@ -397,6 +397,31 @@ static void SMCFirstBoneName(void *smc, char *buf, int sz) {
 // morphId 就是 hashmap 里的 vi[0]）。这里一次性探明元素结构（float[] 或对象数组 +
 // 其中的 float 权重字段），之后按 morphId 取值，把"当前脸上的表情"填进滑条。
 // 字段名 + 声明类型（只调反射，不解引用，绝对不会崩）
+static void SMCFreeTypeName(const char *s) noexcept {
+  if (!s || !hGA)
+    return;
+  using FreeFn = void (*)(void *);
+  static HMODULE cachedModule = nullptr;
+  static FreeFn fn = nullptr;
+  if (cachedModule != hGA) {
+    cachedModule = hGA;
+    fn = reinterpret_cast<FreeFn>(GetProcAddress(hGA, "il2cpp_free"));
+  }
+  if (fn)
+    fn(const_cast<char *>(s));
+}
+
+static void SMCFreeGCHandle(uint32_t &handle) noexcept {
+  uint32_t h = handle;
+  handle = 0;
+  if (!h || RuntimeClosing() || !il2cpp_gchandle_free)
+    return;
+  __try {
+    il2cpp_gchandle_free(h);
+  } __except (1) {
+  }
+}
+
 static void SMCDumpFieldsTyped(void *klass, const char *label) {
   if (!klass || !il2cpp_class_get_fields)
     return;
@@ -408,13 +433,14 @@ static void SMCDumpFieldsTyped(void *klass, const char *label) {
   while ((f = il2cpp_class_get_fields(klass, &it)) && n < 80) {
     const char *fn = il2cpp_field_get_name ? il2cpp_field_get_name(f) : "?";
     int fo = (int)il2cpp_field_get_offset(f);
-    const char *ftn = "?";
+    const char *ftnOwned = nullptr;
     if (il2cpp_field_get_type && il2cpp_type_get_name) {
       void *ft = il2cpp_field_get_type(f);
       if (ft)
-        ftn = il2cpp_type_get_name(ft);
+        ftnOwned = il2cpp_type_get_name(ft);
     }
-    Log("[SMC]   [0x%X] %s : %s", fo, fn ? fn : "?", ftn ? ftn : "?");
+    Log("[SMC]   [0x%X] %s : %s", fo, fn ? fn : "?", ftnOwned ? ftnOwned : "?");
+    SMCFreeTypeName(ftnOwned);
     n++;
   }
 }
@@ -528,20 +554,25 @@ static void SMCProbeEmotionPose(void *smc) {
     while ((f = il2cpp_class_get_fields(pc, &it)) && listed < 4) {
       const char *fn = il2cpp_field_get_name(f);
       int fo = (int)il2cpp_field_get_offset(f);
-      const char *ftn = "?";
+      const char *ftnOwned = nullptr;
       if (il2cpp_field_get_type && il2cpp_type_get_name) {
         void *ft = il2cpp_field_get_type(f);
         if (ft)
-          ftn = il2cpp_type_get_name(ft);
+          ftnOwned = il2cpp_type_get_name(ft);
       }
-      if (!ftn || !fn || !strstr(ftn, "List"))
+      if (!ftnOwned || !fn || !strstr(ftnOwned, "List")) {
+        SMCFreeTypeName(ftnOwned);
         continue;
+      }
       void *lst = *(void **)((char *)pose + fo);
-      if (!lst)
+      if (!lst) {
+        SMCFreeTypeName(ftnOwned);
         continue;
+      }
       int len = *(int *)((char *)lst + IL2CPP_LIST_SIZE);
       void *items = *(void **)((char *)lst + IL2CPP_LIST_ITEMS);
-      Log("[SMC] emotion: %s (%s) len=%d", fn, ftn, len);
+      Log("[SMC] emotion: %s (%s) len=%d", fn, ftnOwned, len);
+      SMCFreeTypeName(ftnOwned);
       if (!items || len <= 0 || len > 200)
         continue;
       listed++;
@@ -627,13 +658,15 @@ static void SMCProbeMorphWeights(void *smc) {
             if (fo < 0x10 || fo > 0x80)
               continue;
             const char *fn = il2cpp_field_get_name(f);
-            const char *ftn = "?";
+            const char *ftnOwned = nullptr;
             if (il2cpp_field_get_type && il2cpp_type_get_name) {
               void *ft = il2cpp_field_get_type(f);
               if (ft)
-                ftn = il2cpp_type_get_name(ft);
+                ftnOwned = il2cpp_type_get_name(ft);
             }
-            if (!ftn || !strstr(ftn, "Single"))
+            bool isSingle = ftnOwned && strstr(ftnOwned, "Single");
+            SMCFreeTypeName(ftnOwned);
+            if (!isSingle)
               continue;
             if (firstFloat < 0)
               firstFloat = fo;
@@ -719,6 +752,7 @@ static void SMCDropLockKeepWeights() {
   s_wasFrozen = false;
   SMCFaceInvalidate();
   SMCRestoreBigList();
+  SMCFreeGCHandle(s_activeSMC->retainedCore);
   s_smcCore = nullptr;
   s_confirmedSMC = nullptr;
   s_frame = 0;
@@ -1518,7 +1552,7 @@ static void SMCGazeBind(Vec3 origin,const std::vector<void *> &parents) {
   SMCGazeContext().binding=b;
   Log("[GAZE] neutral eyes ready=%d optical=%d generation=%llu",b.basis.ready,b.opticalReady,(unsigned long long)b.generation);
 }
-static void SMCGazeTick(const SMCMotionFrame *sample=nullptr,bool afterCamera=false) {
+static void SMCGazeTick(const SMCMotionFrame *sample=nullptr,bool afterCamera=false,double now=FrameNow()) {
   auto &gaze=SMCGazeContext();
   const auto &motion=sample?*sample:s_motionFaceCurrent;
   const bool motionValid=motion.active&&motion.animator==SMCAnimator()&&motion.generation==s_faceGeneration;
@@ -1539,7 +1573,7 @@ static void SMCGazeTick(const SMCMotionFrame *sample=nullptr,bool afterCamera=fa
     settings.mode=eye_gaze::Mode::Camera;settings.strength=motion.gazeStrength;
   }
   const bool allowed=SMCFrozen()&&s_faceBonesCaptured&&!s_captureNeutral&&s_smcOwnershipVerified;
-  poser_gaze::Update(allowed,s_faceGeneration,haveFallback?fallback:nullptr,gaze,SMCAnimator(),&settings);
+  poser_gaze::Update(allowed,s_faceGeneration,haveFallback?fallback:nullptr,gaze,SMCAnimator(),&settings,now);
   // A busy SMC callback runs the game's update without restoring the MMD pose.
   // At camera completion restore only keyed eyes from this actor's latest frame.
   if(afterCamera&&allowed&&motionValid&&settings.mode==eye_gaze::Mode::Follow&&
@@ -1571,14 +1605,15 @@ static void SMCBlushTick() {
   poser_blush::Tick(requests,double(GetTickCount64())*.001);
 }
 static void SMCGazeCameraTick(void *camera) {
-  poser_gaze::SetCamera(camera);
-  auto apply=[](SMCActorState *actor) {
+  const bool freshCamera=poser_gaze::SetCamera(camera);
+  const double now=freshCamera?poser_gaze::cameraTime:FrameNow();
+  auto apply=[now](SMCActorState *actor) {
     SMCActorScope scope(actor);
     // A body sample may have been published since this actor's SMC Update.
     // Camera callbacks must not reinstate the preceding frame's lock/settings.
     SMCMotionFrame sample;
     AcquireSRWLockShared(&s_motionFaceLock);sample=s_motionFaceMailbox;ReleaseSRWLockShared(&s_motionFaceLock);
-    SMCGazeTick(&sample,true);
+    SMCGazeTick(&sample,true,now);
   };
   apply(&s_editorSMC);
   for(auto actor:s_squadSMC)if(actor&&actor!=&s_editorSMC)apply(actor);
@@ -1660,8 +1695,12 @@ static void SMCFaceBind() {
   } catch(...) {s_faceNodes.clear();s_characterBinding={};s_faceHierarchy={};Log("[FACE] neutral binding failed");}
 }
 static void SMCFaceSelectProfile(std::shared_ptr<const character_face::Profile> profile,const std::string &model) {
-  auto &gaze=SMCGazeContext();gaze.modelKey=character_face::ModelKey(model);
-  if(profile==s_characterProfile&&model==s_characterModel&&s_characterBindingGeneration==s_faceGeneration)return;
+  auto &gaze=SMCGazeContext();
+  if(profile==s_characterProfile&&model==s_characterModel&&s_characterBindingGeneration==s_faceGeneration) {
+    if(gaze.modelKey.empty()&&!model.empty())gaze.modelKey=character_face::ModelKey(model);
+    return;
+  }
+  gaze.modelKey=character_face::ModelKey(model);
   s_characterProfile=std::move(profile);s_characterModel=model;s_characterBinding={};
   if(!s_faceHierarchy.ready){s_characterBindingGeneration=0;return;}
   s_characterBindingGeneration=s_faceGeneration;
@@ -2329,18 +2368,26 @@ static int SMCSliderCount() {
 }
 
 static const char *SMCSliderLabel(int i) {
+  if (i < 0 || i >= SMCSliderCount())
+    return "";
   if (i < SMC_NUM_MOUTH)
     return s_mouthShapes[i].name;
   return s_extraMorphs[i - SMC_NUM_MOUTH].label;
 }
 
 static float SMCSliderValue(int i) {
+  if (i < 0 || i >= SMCSliderCount())
+    return 0.0f;
   if (i < SMC_NUM_MOUTH)
     return s_mouthWeights[i];
   return s_extraMorphs[i - SMC_NUM_MOUTH].weight;
 }
 
 static void SMCSliderSet(int i, float v) {
+  if (i < 0 || i >= SMCSliderCount())
+    return;
+  if (!std::isfinite(v))
+    v = 0.0f;
   if (v < 0.0f)
     v = 0.0f;
   if (v > 1.0f)
@@ -2384,13 +2431,15 @@ static int SMCReadPoseValues(void *smc, float *exprVals, float *mouthVals) {
     while ((f = il2cpp_class_get_fields(pc, &it))) {
       const char *fn = il2cpp_field_get_name(f);
       int fo = (int)il2cpp_field_get_offset(f);
-      const char *ftn = "?";
+      const char *ftnOwned = nullptr;
       if (il2cpp_field_get_type && il2cpp_type_get_name) {
         void *ft = il2cpp_field_get_type(f);
         if (ft)
-          ftn = il2cpp_type_get_name(ft);
+          ftnOwned = il2cpp_type_get_name(ft);
       }
-      if (!fn || !ftn || !strstr(ftn, "List"))
+      bool isList = fn && ftnOwned && strstr(ftnOwned, "List");
+      SMCFreeTypeName(ftnOwned);
+      if (!isList)
         continue;
       void *lst = *(void **)((char *)pose + fo);
       if (!lst)
@@ -2565,6 +2614,7 @@ static SMCActorState *SMCFindActor(void *core) {
     if(matches<3)continue;
     uint32_t handle=il2cpp_gchandle_new?il2cpp_gchandle_new(core,false):0;
     if(!handle)return &s_editorSMC;
+    SMCFreeGCHandle(state->retainedCore);
     state->retainedCore=handle;state->confirmedSMC=core;
     return state;
   }

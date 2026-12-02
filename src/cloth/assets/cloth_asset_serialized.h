@@ -17,7 +17,7 @@ struct Value {
   const std::vector<Value> &List() const {Need(kind==Array,"asset-expected-array");return items;}
   int64_t LocalRef() const {Need(At("m_FileID").Int()==0,"asset-external-reference");return At("m_PathID").Int();}
 };
-struct TypeNode {std::string type,name;int32_t bytes=0,meta=0;uint8_t level=0;std::vector<size_t> children;};
+struct TypeNode {std::string type,name;int32_t bytes=0,meta=0;uint8_t level=0;std::vector<size_t> children;mutable bool childrenChecked=false;};
 struct SerializedType {int32_t classId=0;std::vector<TypeNode> nodes;std::array<std::string,3> reference;};
 struct SerializedObject {int64_t id=0;size_t offset=0,size=0;int type=0;};
 struct SerializedFile {
@@ -87,7 +87,7 @@ struct SerializedFile {
       if((et.type=="UInt8"||et.type=="SInt8"||et.type=="char")&&count>256){v.kind=Value::Blob;v.bytes=r.Blob(count);}
       else {Need(count<=budget,"asset-array-value-budget");v.kind=Value::Array;v.items.reserve(count);for(uint32_t k=0;k<count;++k)v.items.push_back(ReadValue(r,tree,element,budget,depth+1));}
     }
-    else if(!n.children.empty()){v.kind=Value::Object;std::set<std::string> names;for(auto child:n.children){const auto &c=tree.nodes[child];Need(names.insert(c.name).second,"asset-value-duplicate-field");v.fields.push_back({c.name,ReadValue(r,tree,child,budget,depth+1)});}}
+    else if(!n.children.empty()){v.kind=Value::Object;v.fields.reserve(n.children.size());if(!n.childrenChecked){std::set<std::string> names;for(auto child:n.children)Need(names.insert(tree.nodes[child].name).second,"asset-value-duplicate-field");n.childrenChecked=true;}for(auto child:n.children){const auto &c=tree.nodes[child];v.fields.push_back({c.name,ReadValue(r,tree,child,budget,depth+1)});}}
     else {Need(n.bytes>=0,"asset-value-unknown-leaf");v.kind=Value::Blob;v.bytes=r.Blob(size_t(n.bytes));}
     if(align)r.Align();v.length=r.pos-v.start;return v;
   }

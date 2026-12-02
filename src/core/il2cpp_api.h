@@ -36,7 +36,6 @@ D(void *, il2cpp_class_get_fields, void *, void **);
 D(const char *, il2cpp_field_get_name, void *);
 D(size_t, il2cpp_field_get_offset, void *);
 D(int, il2cpp_field_get_flags, void *);
-D(void *, il2cpp_class_get_method_from_name, void *, const char *, int);
 D(void *, il2cpp_runtime_invoke, void *, void *, void **, void **);
 D(void *, il2cpp_class_get_parent, void *);
 D(void *, il2cpp_class_get_declaring_type, void *);
@@ -75,6 +74,8 @@ struct Vector3 { float x, y, z; };
 struct Quaternion { float x, y, z, w; };
 
 static int ReadStr(void *s, char *b, int sz) {
+  if (!b || sz <= 0)
+    return -1;
   __try {
     if (!s) {
       b[0] = 0;
@@ -98,12 +99,20 @@ static int ReadStr(void *s, char *b, int sz) {
 }
 
 static int ReadStrUtf8(void *s, char *b, int sz) {
+  if (!b || sz <= 0)
+    return -1;
+  if (sz == 1) {
+    b[0] = 0;
+    return 0;
+  }
   __try {
     if (!s) { b[0] = 0; return -1; }
     int32_t l = *(int32_t *)((char *)s + 16);
     if (l <= 0 || l > 2048) { b[0] = 0; return -1; }
     wchar_t *c = (wchar_t *)((char *)s + 20);
     int written = WideCharToMultiByte(CP_UTF8, 0, c, l, b, sz - 1, NULL, NULL);
+    if (written < 0 || written >= sz)
+      written = 0;
     b[written] = 0;
     return written;
   } __except (1) {
@@ -185,7 +194,8 @@ static bool Resolve(HMODULE module, RuntimeExportLookup lookup = GetProcAddress)
 }
 
 static void *FindMethod(void *k, const char *n, int pc) {
-  if (!k)
+  if (!k || !il2cpp_class_get_methods || !il2cpp_method_get_name ||
+      !il2cpp_method_get_param_count)
     return nullptr;
   void *it = nullptr, *m;
   while ((m = il2cpp_class_get_methods(k, &it))) {
@@ -210,6 +220,9 @@ static void *FindMethodInHierarchy(void *k, const char *n, int pc) {
 }
 
 static void *FindClass(const char *ns, const char *n, void **a, size_t c) {
+  if (!a || !il2cpp_assembly_get_image || !il2cpp_image_get_class_count ||
+      !il2cpp_image_get_class || !il2cpp_class_get_name)
+    return nullptr;
   for (size_t i = 0; i < c; i++) {
     void *img = il2cpp_assembly_get_image(a[i]);
     if (!img)
@@ -295,7 +308,7 @@ struct RuntimeThreadScope {
 };
 
 static void *Invoke(void *method, void *obj, void **params = nullptr) {
-  if (!method || RuntimeClosing())
+  if (!method || !il2cpp_runtime_invoke || RuntimeClosing())
     return nullptr;
   __try {
     void *exc = nullptr;
@@ -306,8 +319,10 @@ static void *Invoke(void *method, void *obj, void **params = nullptr) {
 }
 
 static void DumpClassMethods(void *klass, const char *label) {
-  if (!klass) return;
-  const char *cn = il2cpp_class_get_name(klass);
+  if (!klass || !il2cpp_class_get_methods || !il2cpp_method_get_name ||
+      !il2cpp_method_get_param_count)
+    return;
+  const char *cn = il2cpp_class_get_name ? il2cpp_class_get_name(klass) : nullptr;
   Log("=== Methods of %s (%s) ===", cn ? cn : "?", label);
   void *it = nullptr, *m;
   while ((m = il2cpp_class_get_methods(klass, &it))) {
@@ -318,8 +333,10 @@ static void DumpClassMethods(void *klass, const char *label) {
 }
 
 static void DumpClassFields(void *klass, const char *label) {
-  if (!klass) return;
-  const char *cn = il2cpp_class_get_name(klass);
+  if (!klass || !il2cpp_class_get_fields || !il2cpp_field_get_name ||
+      !il2cpp_field_get_offset)
+    return;
+  const char *cn = il2cpp_class_get_name ? il2cpp_class_get_name(klass) : nullptr;
   Log("=== Fields of %s (%s) ===", cn ? cn : "?", label);
   void *it = nullptr, *f;
   while ((f = il2cpp_class_get_fields(klass, &it))) {
@@ -331,7 +348,8 @@ static void DumpClassFields(void *klass, const char *label) {
 
 static int FindFieldInHierarchy(void *klass, const char **names, int nameCount,
                                 const char **outFieldName) {
-  if (!klass || !il2cpp_class_get_parent)
+  if (!klass || !il2cpp_class_get_fields || !il2cpp_field_get_name ||
+      !il2cpp_field_get_offset)
     return -1;
   void *cur = klass;
   int depth = 0;
@@ -349,19 +367,20 @@ static int FindFieldInHierarchy(void *klass, const char **names, int nameCount,
         }
       }
     }
-    cur = il2cpp_class_get_parent(cur);
+    cur = il2cpp_class_get_parent ? il2cpp_class_get_parent(cur) : nullptr;
     depth++;
   }
   return -1;
 }
 
 static void DumpFieldsHierarchy(void *klass) {
-  if (!klass || !il2cpp_class_get_parent)
+  if (!klass || !il2cpp_class_get_fields || !il2cpp_field_get_name ||
+      !il2cpp_field_get_offset)
     return;
   void *cur = klass;
   int depth = 0;
   while (cur && depth < 10) {
-    const char *cn = il2cpp_class_get_name(cur);
+    const char *cn = il2cpp_class_get_name ? il2cpp_class_get_name(cur) : nullptr;
     Log("[WARN]   --- %s ---", cn ? cn : "?");
     void *it = nullptr, *f;
     while ((f = il2cpp_class_get_fields(cur, &it))) {
@@ -370,7 +389,7 @@ static void DumpFieldsHierarchy(void *klass) {
       if (fn)
         Log("[WARN]   [0x%X] %s", fo, fn);
     }
-    cur = il2cpp_class_get_parent(cur);
+    cur = il2cpp_class_get_parent ? il2cpp_class_get_parent(cur) : nullptr;
     depth++;
   }
 }

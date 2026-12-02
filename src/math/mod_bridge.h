@@ -102,10 +102,12 @@ inline int ParseKeyName(std::string name) {
     if (c >= 'a' && c <= 'z') c = char(c - 'a' + 'A');
     if ((c >= '0' && c <= '9') || (c >= 'A' && c <= 'Z')) return c;
   }
-  if (name.compare(0, 2, "0x") == 0) {
+  if (HasPrefix(name, "0x") && name.size() > 2 &&
+      ((name[2] >= '0' && name[2] <= '9') || (name[2] >= 'a' && name[2] <= 'f') ||
+       (name[2] >= 'A' && name[2] <= 'F'))) {
     char *end = nullptr;
     unsigned long vk = std::strtoul(name.c_str() + 2, &end, 16);
-    return end != name.c_str() + 2 && vk <= 0xFF ? int(vk) : -1;
+    return end != name.c_str() + 2 && *end == '\0' && vk <= 0xFF ? int(vk) : -1;
   }
   if (HasPrefix(name, "vk_")) name.erase(0, 3);
   const std::string lower = Lower(name);

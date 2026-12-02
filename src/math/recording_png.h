@@ -72,7 +72,8 @@ inline std::vector<unsigned char> EncodeFast(const std::vector<unsigned char> &r
   // exact alpha on decode, avoids 25% of IO, and needs no costly LZ search.
   if(opaque)filter=0;
   const size_t sourceRow=size_t(width)*4,row=size_t(width)*(opaque?3:4),stride=row+1;
-  std::vector<unsigned char> raw(stride*height);
+  thread_local std::vector<unsigned char> raw;
+  raw.resize(stride*height);
   for(int y=0;y<height;++y) {
     auto dst=raw.data()+size_t(y)*stride;auto src=rgba.data()+size_t(height-1-y)*sourceRow;
     *dst++=static_cast<unsigned char>(filter);
@@ -87,12 +88,35 @@ inline std::vector<unsigned char> EncodeFast(const std::vector<unsigned char> &r
   thread_local Compressor stored(libdeflate_alloc_compressor(0),libdeflate_free_compressor);
   auto &compressor=opaque?stored:compressed;
   if(!compressor)throw std::runtime_error("Cannot allocate PNG compressor");
-  std::vector<unsigned char> z(libdeflate_zlib_compress_bound(compressor.get(),raw.size()));
-  const auto bytes=libdeflate_zlib_compress(compressor.get(),raw.data(),raw.size(),z.data(),z.size());
+  const size_t bound=libdeflate_zlib_compress_bound(compressor.get(),raw.size());
+  std::vector<unsigned char> out;
+  out.reserve(bound+57);
+  out.insert(out.end(),{137,80,78,71,13,10,26,10});
+  const uint32_t uw=uint32_t(width),uh=uint32_t(height);
+  const unsigned char ihdr[13]={
+    static_cast<unsigned char>(uw>>24),static_cast<unsigned char>(uw>>16),
+    static_cast<unsigned char>(uw>>8),static_cast<unsigned char>(uw),
+    static_cast<unsigned char>(uh>>24),static_cast<unsigned char>(uh>>16),
+    static_cast<unsigned char>(uh>>8),static_cast<unsigned char>(uh),
+    8,static_cast<unsigned char>(opaque?2:6),0,0,0
+  };
+  Chunk(out,"IHDR",ihdr,sizeof(ihdr));
+  const size_t lenPos=out.size();
+  U32(out,0);
+  const size_t typePos=out.size();
+  out.insert(out.end(),{'I','D','A','T'});
+  const size_t dataPos=out.size();
+  out.resize(dataPos+bound);
+  const auto bytes=libdeflate_zlib_compress(compressor.get(),raw.data(),raw.size(),out.data()+dataPos,bound);
   if(!bytes)throw std::runtime_error("PNG compression failed");
-  z.resize(bytes);
-  std::vector<unsigned char> out;out.reserve(bytes+57);out.insert(out.end(),{137,80,78,71,13,10,26,10});
-  std::vector<unsigned char> ihdr;U32(ihdr,uint32_t(width));U32(ihdr,uint32_t(height));ihdr.insert(ihdr.end(),{8,static_cast<unsigned char>(opaque?2:6),0,0,0});
-  Chunk(out,"IHDR",ihdr.data(),ihdr.size());Chunk(out,"IDAT",z.data(),z.size());Chunk(out,"IEND",nullptr,0);return out;
+  out.resize(dataPos+bytes);
+  const uint32_t idatLen=uint32_t(bytes);
+  out[lenPos]=static_cast<unsigned char>(idatLen>>24);
+  out[lenPos+1]=static_cast<unsigned char>(idatLen>>16);
+  out[lenPos+2]=static_cast<unsigned char>(idatLen>>8);
+  out[lenPos+3]=static_cast<unsigned char>(idatLen);
+  U32(out,Crc(out.data()+typePos,bytes+4));
+  Chunk(out,"IEND",nullptr,0);
+  return out;
 }
 }

@@ -71,7 +71,7 @@ static bool DrawMmdAmplitude(mmd::MotionAmplitude &a, int scope) {
     }
     ImGui::TreePop();
   }
-  ImGui::TextWrapped(u8"全身与部位强度相乘；100% 保留原动作。");
+  ImGui::TextWrapped(u8"全身与部位强度相乘；100%% 保留原动作。");
 
   // Both active and paused players sample these settings on the game thread.
   return changed;
@@ -179,7 +179,7 @@ static void DrawMmdCloth() {
   if (ImGui::SliderFloat(u8"飘带减振", &damping, 0, 100, "%.0f%%", ImGuiSliderFlags_AlwaysClamp))
     s_clothRibbonDamping.store(damping * .01f);
   ImGui::EndDisabled();
-  ImGui::TextWrapped(u8"停止后调整减振，下次播放生效；默认 30%。");
+  ImGui::TextWrapped(u8"停止后调整减振，下次播放生效；默认 30%%。");
   if (ImGui::TreeNode(u8"高级：碰撞体尺寸")) {
     int geometry = s_collisionGeometry.load();
     if (ImGui::Combo(u8"尺寸模式", &geometry, u8"腿根半径补偿\0游戏原始尺寸（默认）\0")) {
@@ -319,7 +319,8 @@ static void DrawFirstPersonControls(bool playback,bool squad=false) {
 static void DrawFixedCameraControls() {
   if(!ImGui::CollapsingHeader(u8"固定跟踪镜头"))return;
   auto &s=mmd_camera::fixedSettings;static mmd::FixedCameraStore store;
-  const auto path=MmdConfigDirectory()/L"fixed-camera.json";store.load(path,s);
+  static const auto path=MmdConfigDirectory()/L"fixed-camera.json";
+  if(!store.loaded)store.load(path,s);
   bool enabled=mmd_camera::fixedEnabled.load(),changed=false;
   ImGui::BeginDisabled(!mmd_camera::ready||!g_charAnimator);
   if(ImGui::Checkbox(u8"锁定当前角色",&enabled))mmd_camera::SetFixed(enabled,g_charAnimator);
@@ -522,13 +523,21 @@ static void DrawMmdPanel() {
     ImGui::End();
     return;
   }
-  try {
+  auto runAction = [&](auto &&fn) {
+    try {
+      fn();
+    } catch (const std::exception &e) {
+      MmdStop();
+      m.status = e.what();
+    }
+  };
+  {
     ImGui::BeginDisabled(m.loading || m.session.active);
     if (ImGui::Button(u8"打开 VMD"))
-      MmdBeginLoad(0);
+      runAction([&]() { MmdBeginLoad(0); });
     ImGui::SameLine();
     if (ImGui::Button(u8"追加口型 / 表情 / 眼神"))
-      MmdBeginLoad(1);
+      runAction([&]() { MmdBeginLoad(1); });
     ImGui::EndDisabled();
     if (m.loading)
       ImGui::TextDisabled(u8"正在读取文件…");
@@ -536,26 +545,26 @@ static void DrawMmdPanel() {
     if(!m.editedBody&&(!m.clip.bones.empty()||!m.clip.ik.empty()))DrawMmdMotionIssueBanner(0);
     ImGui::BeginDisabled(!MmdHasContent() || m.loading || m.preview);
     if (ImGui::Button(m.timeline.state == mmd::PlayState::Playing ? u8"暂停" : u8"播放")) {
-      MmdPlaybackCommand(m.timeline.state == mmd::PlayState::Playing ? 1 : 0, false);
+      runAction([&]() { MmdPlaybackCommand(m.timeline.state == mmd::PlayState::Playing ? 1 : 0, false); });
     }
     ImGui::SameLine();
     if (ImGui::Button(u8"停止并恢复"))
-      MmdPlaybackCommand(2, false);
+      runAction([&]() { MmdPlaybackCommand(2, false); });
     ImGui::SameLine();
     if (ImGui::Button(u8"重置动作"))
-      MmdPlaybackCommand(3, false);
+      runAction([&]() { MmdPlaybackCommand(3, false); });
     ImGui::SameLine();
     if (ImGui::SmallButton("<")) {
-      MmdSeekOrStart(m.timeline.seconds - 1. / 30);
+      runAction([&]() { MmdSeekOrStart(m.timeline.seconds - 1. / 30); });
     }
     ImGui::SameLine();
     if (ImGui::SmallButton(">")) {
-      MmdSeekOrStart(m.timeline.seconds + 1. / 30);
+      runAction([&]() { MmdSeekOrStart(m.timeline.seconds + 1. / 30); });
     }
     float seconds = float(m.timeline.seconds);
     ImGui::SetNextItemWidth(-1);
     if (ImGui::SliderFloat(u8"##mmdtime", &seconds, 0, float(m.timeline.duration), "%.2f s")) {
-      MmdSeekOrStart(seconds);
+      runAction([&]() { MmdSeekOrStart(seconds); });
     }
     ImGui::Text(u8"帧 %.1f / %.0f", m.timeline.seconds * 30, m.timeline.duration * 30);
     if(m.session.active&&m.session.visibility.failed)
@@ -568,7 +577,7 @@ static void DrawMmdPanel() {
     if (ImGui::SliderFloat(u8"播放速度", &speed, .25f, 2.f, "%.2fx")) {
       m.timeline.tick(MmdNow());
       m.timeline.speed = speed;
-      MmdSyncAudio();
+      runAction([&]() { MmdSyncAudio(); });
     }
     ImGui::Checkbox(u8"循环播放", &m.timeline.loop);
     ImGui::SameLine();
@@ -589,10 +598,10 @@ static void DrawMmdPanel() {
     if (m.preview) {
       ImGui::TextWrapped(u8"手动校准中：用骨骼面板修正 T 姿，再保存或取消。");
       if (ImGui::Button(u8"确认保存校准"))
-        MmdConfirmCalibration();
+        runAction([&]() { MmdConfirmCalibration(); });
       ImGui::SameLine();
       if (ImGui::Button(u8"取消校准"))
-        MmdStop();
+        runAction([&]() { MmdStop(); });
     }
     ImGui::Separator();
     ImGui::BeginChild("##mmd-options-scroll", ImVec2(0, 0), false);
@@ -607,7 +616,7 @@ static void DrawMmdPanel() {
         int ikMode = int(m.ikMode);
         if (ImGui::Combo(u8"动作 IK", &ikMode, u8"跟随动作\0强制开启\0强制关闭\0")) {
           m.ikMode = static_cast<mmd::IkMode>(ikMode);
-          MmdApplyFrame();
+          runAction([&]() { MmdApplyFrame(); });
         }
         if (ImGui::IsItemHovered())
           ImGui::SetTooltip(
@@ -638,7 +647,7 @@ static void DrawMmdPanel() {
         if (ImGui::CollapsingHeader(u8"音乐同步")) {
           ImGui::BeginDisabled(m.loading || m.session.active);
           if (ImGui::Button(u8"选择音乐"))
-            MmdBeginLoad(5);
+            runAction([&]() { MmdBeginLoad(5); });
           ImGui::SameLine();
           if (ImGui::Button(u8"移除音乐")) {
             m.audio.setClip({});
@@ -655,16 +664,16 @@ static void DrawMmdPanel() {
             if(!mmd_music_mute::status.empty())ImGui::TextWrapped("%s",mmd_music_mute::status.c_str());
             if (ImGui::Checkbox(u8"随动作播放音乐", &m.musicEnabled)) {
               m.musicError.clear();
-              MmdSyncAudio();
+              runAction([&]() { MmdSyncAudio(); });
             }
             if (ImGui::SliderFloat(u8"音乐音量", &m.musicVolume, 0, 1, "%.2f"))
-              MmdSyncAudio();
+              runAction([&]() { MmdSyncAudio(); });
             if (ImGui::InputFloat(u8"音乐偏移（秒）", &m.musicOffset, .01f, .1f, "%.3f")) {
               if (!std::isfinite(m.musicOffset))
                 m.musicOffset = 0;
               m.musicOffset = mmd::Clamp(m.musicOffset, -600.f, 600.f);
               m.audio.close();
-              MmdSyncAudio();
+              runAction([&]() { MmdSyncAudio(); });
             }
             ImGui::TextWrapped(u8"正值延后音乐，负值提前；变速会同时改变音高。");
           } else
@@ -696,20 +705,22 @@ static void DrawMmdPanel() {
         if (ImGui::CollapsingHeader(u8"源骨架与参考姿态")) {
           ImGui::BeginDisabled(m.loading || m.session.active);
           if (ImGui::Button(u8"选择 PMX 骨架参考"))
-            MmdBeginLoad(2);
+            runAction([&]() { MmdBeginLoad(2); });
           ImGui::SameLine();
           if (m.reference && ImGui::SmallButton(u8"使用内置骨架")) {
-            m.reference = false;
-            if (MmdApplyAdaptation(m.adaptation, m.sourcePreset)) {
-              m.referenceFile.clear();
-              m.scale = .08f;
-            } else
-              m.reference = true;
+            runAction([&]() {
+              m.reference = false;
+              if (MmdApplyAdaptation(m.adaptation, m.sourcePreset)) {
+                m.referenceFile.clear();
+                m.scale = .08f;
+              } else
+                m.reference = true;
+            });
           }
           if (!m.reference) {
             int sourcePreset = m.sourcePreset;
             if (ImGui::Combo(u8"动作原始姿态", &sourcePreset, u8"标准 MMD / A 姿\0提取动作 / T 姿\0")) {
-              MmdApplyAdaptation(m.adaptation, sourcePreset);
+              runAction([&]() { MmdApplyAdaptation(m.adaptation, sourcePreset); });
             }
             if (m.rig.name == "Extracted T-pose")
               ImGui::TextWrapped(u8"T 姿基准：手臂和手指平行展开，中心骨在原点。");
@@ -724,17 +735,21 @@ static void DrawMmdPanel() {
           ImGui::BeginDisabled(m.session.active || m.loading);
           bool thumbs=m.adaptation.characterThumbs;
           if(ImGui::Checkbox(u8"按角色 PMX 校准拇指（含归零）",&thumbs)) {
-            auto next=m.adaptation;next.characterThumbs=thumbs;
-            if(MmdApplyAdaptation(next,m.sourcePreset))m.thumbStatus.clear();
+            runAction([&]() {
+              auto next=m.adaptation;next.characterThumbs=thumbs;
+              if(MmdApplyAdaptation(next,m.sourcePreset))m.thumbStatus.clear();
+            });
           }
           ImGui::TextDisabled(u8"单人、多人共用；可随适配预设保存。关闭后恢复原生基准。");
           if (ImGui::Button(u8"重新自动适配")) {
-            m.profileRevision = -1;
-            MmdPrepareProfile();
+            runAction([&]() {
+              m.profileRevision = -1;
+              MmdPrepareProfile();
+            });
           }
           ImGui::SameLine();
           if (ImGui::Button(u8"备用手动 T 姿"))
-            MmdBeginCalibration();
+            runAction([&]() { MmdBeginCalibration(); });
           ImGui::EndDisabled();
           if(!m.thumbStatus.empty())ImGui::TextWrapped("%s",m.thumbStatus.c_str());
         }
@@ -776,9 +791,6 @@ static void DrawMmdPanel() {
       ImGui::EndTabBar();
     }
     ImGui::EndChild();
-  } catch (const std::exception &e) {
-    MmdStop();
-    m.status = e.what();
   }
   ImGui::End();
 }

@@ -222,7 +222,8 @@ inline std::vector<unsigned char> EncodeWorker(std::vector<unsigned char> &rgba,
     for(size_t i=0;i<size_t(width)*height;++i) {auto r=rgba[4*i],g=rgba[4*i+1],b=rgba[4*i+2];rgba[3*i]=b;rgba[3*i+1]=g;rgba[3*i+2]=r;}
     rgba.resize(stride*height);
   } else for(size_t i=0;i<rgba.size();i+=4)std::swap(rgba[i],rgba[i+2]);
-  for(int y=0;y<height/2;++y)for(size_t x=0;x<stride;++x)std::swap(rgba[size_t(y)*stride+x],rgba[size_t(height-y-1)*stride+x]);
+  for(int y=0;y<height/2;++y)
+    std::swap_ranges(rgba.data()+size_t(y)*stride,rgba.data()+size_t(y+1)*stride,rgba.data()+size_t(height-y-1)*stride);
   Require(SUCCEEDED(frame->WritePixels(height,UINT(stride),UINT(rgba.size()),rgba.data()))&&
     SUCCEEDED(frame->Commit())&&SUCCEEDED(encoder->Commit()),"Image encoding failed");
   STATSTG stat{};Require(SUCCEEDED(stream->Stat(&stat,STATFLAG_NONAME))&&stat.cbSize.QuadPart>32&&stat.cbSize.QuadPart<=256*1024*1024,"Invalid encoded image size");

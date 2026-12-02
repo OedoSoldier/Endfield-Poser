@@ -144,7 +144,7 @@ inline RigDefinition ReadPmx(const std::vector<uint8_t> &data,
   unsigned enc = uint8_t(h[0]), uv = uint8_t(h[1]);
   if (enc > 1 || uv > 4)
     throw std::runtime_error("Invalid PMX encoding/UV count");
-  int vi = h[2], ti = h[3], mi = h[4], bi = h[5];
+  int vi = h[2], ti = h[3], mi = h[4], bi = h[5], moi = h[6];
   for (int i = 2; i < 8; i++)
     if (h[i] != 1 && h[i] != 2 && h[i] != 4)
       throw std::runtime_error("Invalid PMX index width");
@@ -267,7 +267,7 @@ inline RigDefinition ReadPmx(const std::vector<uint8_t> &data,
       uint8_t type = r.read<uint8_t>();
       size_t stride = 0;
       if (type == 0 || type == 9)
-        stride = mi + 4;
+        stride = moi + 4;
       else if (type == 1)
         stride = vi + 12;
       else if (type == 2)
@@ -467,6 +467,10 @@ class RigEvaluator {
   std::vector<const std::vector<BoneKey> *> tracks_;
   std::vector<std::string> trackNames_, mirrorNames_;
   std::vector<const std::vector<BoneKey> *> mirrorTracks_;
+  std::vector<const std::vector<IkKey> *> ikTracks_, mirrorIkTracks_;
+  std::vector<bool> ikTracked_, mirrorIkTracked_;
+  std::vector<bool> isController_;
+  std::vector<std::vector<int>> downstream_;
   bool mirrored_=false;
   std::vector<LocalPose> anim_;
   std::vector<Quat> ik_;
@@ -475,54 +479,74 @@ class RigEvaluator {
   std::vector<int> controllers_;
   std::vector<int> aimedBones_;
   std::vector<bool> needed_;
-  void world() {
-    for (int i : rig_->order) {
-      const auto &b = rig_->bones[i];
-      Quat q = anim_[i].rotation;
-      Vec3 p = anim_[i].position;
-      for (const auto &d : b.drivers) {
-        Quat control = NormQ(anim_[d.source].rotation);
-        if (control.w < 0) control = {-control.x,-control.y,-control.z,-control.w};
-        const float component = d.inputAxis == 0 ? control.x : d.inputAxis == 1 ? control.y : control.z;
-        const float angle = 2 * std::atan2(component, control.w);
-        q = NormQ(q * Quat::AxisAngle(d.axis, Clamp(angle * d.weight, -2.6f, 2.6f)));
+  static bool sampleIkTrack(const std::vector<IkKey> *track, double frame,
+                            IkMode mode) {
+    if (mode != IkMode::FollowMotion)
+      return mode == IkMode::ForceOn;
+    if (!track)
+      return true;
+    size_t n = Upper(*track, frame);
+    return n ? (*track)[n - 1].enabled : true;
+  }
+  void updateBone(int i) {
+    const auto &b = rig_->bones[i];
+    Quat q = anim_[i].rotation;
+    Vec3 p = anim_[i].position;
+    for (const auto &d : b.drivers) {
+      Quat control = NormQ(anim_[d.source].rotation);
+      if (control.w < 0) control = {-control.x,-control.y,-control.z,-control.w};
+      const float component = d.inputAxis == 0 ? control.x : d.inputAxis == 1 ? control.y : control.z;
+      const float angle = 2 * std::atan2(component, control.w);
+      q = NormQ(q * Quat::AxisAngle(d.axis, Clamp(angle * d.weight, -2.6f, 2.6f)));
+    }
+    appendRot_[i] = {};
+    appendPos_[i] = {};
+    if (b.grant >= 0) {
+      const auto &source = rig_->bones[b.grant];
+      Quat g = (b.grantLocal || source.grant < 0) ? anim_[b.grant].rotation
+                                                  : appendRot_[b.grant];
+      g = NormQ(ik_[b.grant] * g);
+      if (b.grantRotation) {
+        float w = b.grantWeight;
+        if (w < 0)
+          g = Conj(g);
+        appendRot_[i] = Quat::Slerp({}, g, std::fabs(w));
+        q = NormQ(q * appendRot_[i]);
       }
-      appendRot_[i] = {};
-      appendPos_[i] = {};
-      if (b.grant >= 0) {
-        const auto &source = rig_->bones[b.grant];
-        Quat g = (b.grantLocal || source.grant < 0) ? anim_[b.grant].rotation
-                                                    : appendRot_[b.grant];
-        g = NormQ(ik_[b.grant] * g);
-        if (b.grantRotation) {
-          float w = b.grantWeight;
-          if (w < 0)
-            g = Conj(g);
-          appendRot_[i] = Quat::Slerp({}, g, std::fabs(w));
-          q = NormQ(q * appendRot_[i]);
-        }
-        if (b.grantPosition) {
-          appendPos_[i] =
-              ((b.grantLocal || source.grant < 0) ? anim_[b.grant].position
-                                                  : appendPos_[b.grant]) *
-              b.grantWeight;
-          p = p + appendPos_[i];
-        }
-      }
-      q = NormQ(ik_[i] * q);
-      if (b.fixed)
-        q = AxisOnly(q, b.axis);
-      pose.localRot[i] = q;
-      if (b.parent >= 0) {
-        pose.positions[i] = pose.positions[b.parent] +
-                            pose.rotations[b.parent] *
-                                (b.rest - rig_->bones[b.parent].rest + p);
-        pose.rotations[i] = NormQ(pose.rotations[b.parent] * q);
-      } else {
-        pose.positions[i] = b.rest + p;
-        pose.rotations[i] = q;
+      if (b.grantPosition) {
+        appendPos_[i] =
+            ((b.grantLocal || source.grant < 0) ? anim_[b.grant].position
+                                                : appendPos_[b.grant]) *
+            b.grantWeight;
+        p = p + appendPos_[i];
       }
     }
+    q = NormQ(ik_[i] * q);
+    if (b.fixed)
+      q = AxisOnly(q, b.axis);
+    pose.localRot[i] = q;
+    if (b.parent >= 0) {
+      pose.positions[i] = pose.positions[b.parent] +
+                          pose.rotations[b.parent] *
+                              (b.rest - rig_->bones[b.parent].rest + p);
+      pose.rotations[i] = NormQ(pose.rotations[b.parent] * q);
+    } else {
+      pose.positions[i] = b.rest + p;
+      pose.rotations[i] = q;
+    }
+  }
+  void world() {
+    for (int i : rig_->order)
+      updateBone(i);
+  }
+  void worldFrom(int root) {
+    if (root < 0 || size_t(root) >= downstream_.size() ||
+        downstream_[root].empty()) {
+      world();
+      return;
+    }
+    for (int i : downstream_[root])
+      updateBone(i);
   }
   void setWorld(int i, Quat q) {
     int p = rig_->bones[i].parent;
@@ -530,7 +554,7 @@ class RigEvaluator {
     Quat local = NormQ(Conj(parent) * q);
     Quat base = NormQ(Conj(ik_[i]) * pose.localRot[i]);
     ik_[i] = NormQ(local * Conj(base));
-    world();
+    worldFrom(i);
   }
 
 public:
@@ -563,12 +587,24 @@ public:
       if (!trackNames_[i].empty() && !rig.ignoredTracks.count(trackNames_[i]) && track != clip.bones.end()) tracks_[i] = &track->second;
     }
     mirrorNames_.resize(rig.bones.size());mirrorTracks_.assign(rig.bones.size(),nullptr);mirrored_=false;
+    ikTracks_.assign(rig.bones.size(), nullptr);
+    mirrorIkTracks_.assign(rig.bones.size(), nullptr);
+    ikTracked_.assign(rig.bones.size(), false);
+    mirrorIkTracked_.assign(rig.bones.size(), false);
     for(size_t i=0;i<rig.bones.size();++i) {
       auto other=rig.find(MirrorBoneName(rig.bones[i].name));
       if(outputs.size()==55)for(int role=0;role<55;++role)if(outputs[role]==int(i)&&outputs[MirrorRole(role)]>=0){other=outputs[MirrorRole(role)];break;}
       mirrorNames_[i]=other>=0?trackNames_[other]:MirrorBoneName(trackNames_[i]);
       auto track=clip.bones.find(mirrorNames_[i]);
       if(!mirrorNames_[i].empty()&&!rig.ignoredTracks.count(mirrorNames_[i])&&track!=clip.bones.end())mirrorTracks_[i]=&track->second;
+      if (auto it = clip.ik.find(trackNames_[i]); it != clip.ik.end()) {
+        ikTracks_[i] = &it->second;
+        ikTracked_[i] = !rig.ignoredTracks.count(trackNames_[i]);
+      }
+      if (auto it = clip.ik.find(mirrorNames_[i]); it != clip.ik.end()) {
+        mirrorIkTracks_[i] = &it->second;
+        mirrorIkTracked_[i] = !rig.ignoredTracks.count(mirrorNames_[i]);
+      }
     }
     std::set<int> scalarInputs;
     std::function<void(int)> need = [&](int i) {
@@ -606,6 +642,29 @@ public:
     std::stable_sort(
         controllers_.begin(), controllers_.end(),
         [&](int a, int b) { return rig.bones[a].layer < rig.bones[b].layer; });
+    isController_.assign(rig.bones.size(), false);
+    for (int c : controllers_) isController_[c] = true;
+    downstream_.assign(rig.bones.size(), {});
+    auto buildDownstream = [&](int root) {
+      if (root < 0 || size_t(root) >= rig.bones.size() || !downstream_[root].empty())
+        return;
+      std::vector<uint8_t> affected(rig.bones.size(), 0);
+      affected[root] = 1;
+      for (int j : rig.order) {
+        const auto &b = rig.bones[j];
+        if (!affected[j] && ((b.parent >= 0 && affected[b.parent]) ||
+                             (b.grant >= 0 && affected[b.grant])))
+          affected[j] = 1;
+        if (affected[j])
+          downstream_[root].push_back(j);
+      }
+    };
+    for (int c : controllers_) {
+      for (const auto &l : rig.bones[c].links) buildDownstream(l.bone);
+      buildDownstream(rig.bones[c].effector);
+    }
+    for (const auto &a : rig.aims)
+      if (needed_[a.bone]) buildDownstream(a.bone);
     std::set<std::string> used;
     for (size_t i = 0; i < rig.bones.size(); ++i)
       if ((needed_[i] || scalarInputs.count(int(i))) && tracks_[i]) {
@@ -628,21 +687,22 @@ public:
   }
   bool hasTrack(int bone,bool mirror=false) const { return bone >= 0 && size_t(bone) < tracks_.size() && (mirror?mirrorTracks_:tracks_)[bone]; }
   bool controlTracked(int bone,bool mirror) const {
+    const auto &ikTracked = mirror ? mirrorIkTracked_ : ikTracked_;
     for (int i = bone; i >= 0; i = rig_->bones[i].parent) {
       if (i != bone && !rig_->bones[i].motionControl) break;
       if (hasTrack(i, mirror)) return true;
-      const auto &name=(mirror?mirrorNames_:trackNames_)[i];
-      if(!rig_->ignoredTracks.count(name)&&clip_->ik.count(name))return true;
+      if (size_t(i) < ikTracked.size() && ikTracked[i]) return true;
     }
     return false;
   }
   bool aimed(int bone) const { return std::find(aimedBones_.begin(),aimedBones_.end(),bone)!=aimedBones_.end(); }
   bool ikEnabled(int controller, double frame, IkMode mode) const {
-    if (std::find(controllers_.begin(), controllers_.end(), controller) == controllers_.end())
+    if (controller < 0 || size_t(controller) >= isController_.size() || !isController_[controller])
       return false;
     // Follow mode preserves FK-only clips. Force-on uses even stationary IK
     // targets from the selected rig; force-off bypasses every IK chain.
-    return SampleIk(*clip_, (mirrored_?mirrorNames_:trackNames_)[controller], frame, mode) &&
+    const auto *track = (mirrored_ ? mirrorIkTracks_ : ikTracks_)[controller];
+    return sampleIkTrack(track, frame, mode) &&
            (!rig_->builtin || (rig_->bones[controller].controlIk ? controlTracked(controller,mirrored_) : hasTrack(controller,mirrored_)) || mode == IkMode::ForceOn);
   }
   void sample(double frame, IkMode mode = IkMode::FollowMotion,bool mirror=false) {
@@ -718,7 +778,7 @@ public:
           }
           Quat base = NormQ(Conj(ik_[i]) * pose.localRot[i]);
           ik_[i] = NormQ(local * Conj(base));
-          world();
+          worldFrom(i);
         }
       }
       if (controller.copyIkRotation)
@@ -726,8 +786,9 @@ public:
     }
     aimedBones_.clear();
     for (const auto &a : rig_->aims) {
+      const auto *aimTrack = (mirrored_ ? mirrorIkTracks_ : ikTracks_)[a.source];
       if (!needed_[a.bone] || !controlTracked(a.source,mirrored_) ||
-          !SampleIk(*clip_,(mirrored_?mirrorNames_:trackNames_)[a.source],frame,mode)) continue;
+          !sampleIkTrack(aimTrack,frame,mode)) continue;
       const int parent = rig_->bones[a.bone].parent;
       const Quat pr = parent >= 0 ? pose.rotations[parent] : Quat{};
       const Vec3 direction = Conj(pr) * (pose.positions[a.source] - pose.positions[a.bone]);

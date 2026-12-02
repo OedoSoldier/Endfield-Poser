@@ -7,9 +7,14 @@
 #include <ws2tcpip.h>
 #pragma comment(lib, "ws2_32.lib")
 
+#include <climits>
+#include <cmath>
+#include <cstdint>
 #include <cstdio>
 #include <cstring>
 #include <string>
+#include <string_view>
+#include <unordered_map>
 
 #include "nlohmann/json.hpp"
 #include "config.h"
@@ -31,18 +36,80 @@ static bool HttpSendAll(SOCKET c,const char *data,size_t size) {
   while(size) {int n=send(c,data,int((std::min)(size,size_t(65536))),0);if(n<=0)return false;data+=n;size-=n;}
   return true;
 }
-static void HttpReply(SOCKET c, const char *ctype, const std::string &body) {
+static void HttpReplyStatus(SOCKET c, const char *status, const char *ctype,
+                            const std::string &body) {
   char head[512];
   int n = snprintf(head, sizeof(head),
-                   "HTTP/1.1 200 OK\r\nContent-Type: %s\r\n"
+                   "HTTP/1.1 %s\r\nContent-Type: %s\r\n"
                    "Access-Control-Allow-Origin: *\r\n"
-                   "Content-Length: %d\r\nConnection: close\r\n\r\n",
-                   ctype, (int)body.size());
-  if(HttpSendAll(c,head,n))HttpSendAll(c,body.data(),body.size());
+                   "Content-Length: %zu\r\nConnection: close\r\n\r\n",
+                   status, ctype, body.size());
+  if (n > 0 && size_t(n) < sizeof(head) && HttpSendAll(c, head, size_t(n)))
+    HttpSendAll(c, body.data(), body.size());
+}
+static void HttpReply(SOCKET c, const char *ctype, const std::string &body) {
+  HttpReplyStatus(c, "200 OK", ctype, body);
 }
 
 static void HttpJson(SOCKET c, const nlohmann::json &j) {
   HttpReply(c, "application/json; charset=utf-8", j.dump());
+}
+
+static nlohmann::json ParseJsonObject(const std::string &body) {
+  if (body.empty())
+    return nlohmann::json::object();
+  auto j = nlohmann::json::parse(body, nullptr, false);
+  return j.is_object() ? std::move(j) : nlohmann::json::object();
+}
+
+static int JsonInt(const nlohmann::json &j, const char *key, int fallback) {
+  auto it = j.find(key);
+  if (it == j.end() || !it->is_number())
+    return fallback;
+  if (it->is_number_integer()) {
+    auto v = it->get<int64_t>();
+    return (v >= INT_MIN && v <= INT_MAX) ? static_cast<int>(v) : fallback;
+  }
+  if (it->is_number_unsigned()) {
+    auto v = it->get<uint64_t>();
+    return v <= static_cast<uint64_t>(INT_MAX) ? static_cast<int>(v) : fallback;
+  }
+  double d = it->get<double>();
+  return (std::isfinite(d) && d >= INT_MIN && d <= INT_MAX && std::trunc(d) == d)
+             ? static_cast<int>(d)
+             : fallback;
+}
+
+static bool JsonBool(const nlohmann::json &j, const char *key, bool fallback) {
+  auto it = j.find(key);
+  return (it != j.end() && it->is_boolean()) ? it->get<bool>() : fallback;
+}
+
+static bool ParseJsonQuat(const nlohmann::json &qq, Quat &out) {
+  if (!qq.is_array() || qq.size() < 4 || !qq[0].is_number() ||
+      !qq[1].is_number() || !qq[2].is_number() || !qq[3].is_number())
+    return false;
+  Quat q{qq[0].get<float>(), qq[1].get<float>(),
+         qq[2].get<float>(), qq[3].get<float>()};
+  if (!std::isfinite(q.x) || !std::isfinite(q.y) ||
+      !std::isfinite(q.z) || !std::isfinite(q.w))
+    return false;
+  float len = QuatLen(q);
+  if (!std::isfinite(len) || len <= 1e-6f)
+    return false;
+  out = Quat{q.x / len, q.y / len, q.z / len, q.w / len};
+  return true;
+}
+
+static bool ParseJsonVec3(const nlohmann::json &pp, Vec3 &out) {
+  if (!pp.is_array() || pp.size() < 3 || !pp[0].is_number() ||
+      !pp[1].is_number() || !pp[2].is_number())
+    return false;
+  Vec3 p{pp[0].get<float>(), pp[1].get<float>(), pp[2].get<float>()};
+  if (!std::isfinite(p.x) || !std::isfinite(p.y) || !std::isfinite(p.z))
+    return false;
+  out = p;
+  return true;
 }
 
 // ---- API：骨骼列表 ----
@@ -80,15 +147,19 @@ static void HandleRequest(SOCKET c, const std::string &path,
   if (!poser_agreement::Allowed() && path != "/api/status") {
     const std::string payload = nlohmann::json({{"ok", false}, {"err", "agreement_required"},
       {"message", u8"请在游戏内打开 Poser 面板，阅读并确认用户协议后使用插件。"}}).dump();
-    char head[256];
-    int n = snprintf(head, sizeof(head), "HTTP/1.1 403 Forbidden\r\nContent-Type: application/json; charset=utf-8\r\nAccess-Control-Allow-Origin: *\r\nContent-Length: %zu\r\nConnection: close\r\n\r\n", payload.size());
-    send(c, head, n, 0); send(c, payload.data(), (int)payload.size(), 0); return;
+    HttpReplyStatus(c, "403 Forbidden", "application/json; charset=utf-8", payload);
+    return;
   }
-  const bool readOnly = path=="/" || path=="/index.html" || path=="/api/status" || path=="/api/mmd/status" || path=="/api/mmd/squad/status" || path=="/api/bones" || path=="/api/allbones" || path=="/api/face" || (path=="/api/pose" && body.empty());
+  const bool readOnly = path=="/" || path=="/index.html" || path=="/api/status" || path=="/api/mmd/status" || path=="/api/mmd/squad/status" || path=="/api/bones" || path=="/api/allbones" || path=="/api/face" || path=="/api/poses" || (path=="/api/pose" && body.empty());
+  if (!g_pluginEnabled.load(std::memory_order_acquire) && !readOnly) {
+    HttpReplyStatus(c, "409 Conflict", "application/json",
+                    "{\"ok\":false,\"err\":\"Plugin is disabled\"}");
+    return;
+  }
   if(MmdOwnsPose() && !readOnly) {
-    const char* payload="{\"ok\":false,\"err\":\"MMD playback owns the pose; stop playback before editing\"}";
-    char head[256];int n=snprintf(head,sizeof(head),"HTTP/1.1 409 Conflict\r\nContent-Type: application/json\r\nAccess-Control-Allow-Origin: *\r\nContent-Length: %zu\r\nConnection: close\r\n\r\n",strlen(payload));
-    send(c,head,n,0);send(c,payload,(int)strlen(payload),0);return;
+    HttpReplyStatus(c, "409 Conflict", "application/json",
+                    "{\"ok\":false,\"err\":\"MMD playback owns the pose; stop playback before editing\"}");
+    return;
   }
 
   if (path == "/" || path == "/index.html") {
@@ -102,7 +173,12 @@ static void HandleRequest(SOCKET c, const std::string &path,
     // loaded the proxy and appended an unrelated startup failure to the log.
     static const auto exePath = ReadRuntimeModulePath(nullptr).path;
     static const auto logPath = RuntimePathUtf8(PoserFilePath(L"poser_log.txt"));
-    static const auto gameModulePath = hGA ? ReadRuntimeModulePath(hGA).path : std::string{};
+    static HMODULE cachedGA = nullptr;
+    static std::string gameModulePath;
+    if (cachedGA != hGA) {
+      cachedGA = hGA;
+      gameModulePath = hGA ? ReadRuntimeModulePath(hGA).path : std::string{};
+    }
     HttpJson(c, {{"ok", true}, {"frozen", g_frozen},
                  {"pid", GetCurrentProcessId()}, {"exe_path", exePath},
                  {"log_path", logPath}, {"game_module_path", gameModulePath},
@@ -351,16 +427,16 @@ static void HandleRequest(SOCKET c, const std::string &path,
     return;
   }
   if (path == "/api/select") {
-    auto j = nlohmann::json::parse(body, nullptr, false);
-    int i = j.value("i", -1);
+    auto j = ParseJsonObject(body);
+    int i = JsonInt(j, "i", -1);
     if (i >= 0 && i < s_humanBoneCount)
       SelectTransform(s_humanBones[i].transform, s_humanBones[i].name);
     HttpJson(c, {{"ok", true}});
     return;
   }
   if (path == "/api/freeze") {
-    auto j = nlohmann::json::parse(body, nullptr, false);
-    bool acc = j.value("accessories", g_freezeAccessories);
+    auto j = ParseJsonObject(body);
+    bool acc = JsonBool(j, "accessories", g_freezeAccessories);
     if (acc != g_freezeAccessories) {
       g_freezeAccessories = acc;
       if (g_frozen) {
@@ -373,7 +449,7 @@ static void HandleRequest(SOCKET c, const std::string &path,
         }
       }
     }
-    bool on = j.value("on", !g_frozen);
+    bool on = JsonBool(j, "on", !g_frozen);
     if (on) {
       if (!g_frozen)
         FreezeCharacter();
@@ -402,11 +478,12 @@ static void HandleRequest(SOCKET c, const std::string &path,
   }
   if (path == "/api/setrot") {
     // 增量旋转：绕骨局部轴 {axis} 转 d 度
-    auto j = nlohmann::json::parse(body, nullptr, false);
-    int i = j.value("i", -1);
-    int axis = j.value("axis", 0);
-    float d = j.value("d", 0.0f);
-    if (i >= 0 && i < s_humanBoneCount && !s_humanBones[i].locked) {
+    auto j = ParseJsonObject(body);
+    int i = JsonInt(j, "i", -1);
+    int axis = JsonInt(j, "axis", 0);
+    float d = j.contains("d") && j["d"].is_number() ? j["d"].get<float>() : 0.0f;
+    if (i >= 0 && i < s_humanBoneCount && axis >= 0 && axis < 3 &&
+        std::isfinite(d) && !s_humanBones[i].locked) {
       const float kD2R = 3.14159265f / 180.0f;
       Vec3 axs[3] = {{1, 0, 0}, {0, 1, 0}, {0, 0, 1}};
       Quat cur = GetBoneLocalRot(s_humanBones[i].transform);
@@ -417,62 +494,67 @@ static void HandleRequest(SOCKET c, const std::string &path,
     return;
   }
   if (path == "/api/setpos") {
-    auto j = nlohmann::json::parse(body, nullptr, false);
-    int i = j.value("i", -1);
+    // 增量位移：叠加局部位置偏移 dx/dy/dz
+    auto j = ParseJsonObject(body);
+    int i = JsonInt(j, "i", -1);
     if (i >= 0 && i < s_humanBoneCount && !s_humanBones[i].locked) {
       Vec3 p = GetBoneLocalPos(s_humanBones[i].transform);
-      if (j.contains("x")) p.x = j["x"];
-      if (j.contains("y")) p.y = j["y"];
-      if (j.contains("z")) p.z = j["z"];
+      if (j.contains("x") && j["x"].is_number()) {
+        float dx = j["x"].get<float>();
+        if (std::isfinite(dx) && std::isfinite(p.x + dx)) p.x += dx;
+      }
+      if (j.contains("y") && j["y"].is_number()) {
+        float dy = j["y"].get<float>();
+        if (std::isfinite(dy) && std::isfinite(p.y + dy)) p.y += dy;
+      }
+      if (j.contains("z") && j["z"].is_number()) {
+        float dz = j["z"].get<float>();
+        if (std::isfinite(dz) && std::isfinite(p.z + dz)) p.z += dz;
+      }
       SetBoneLocalPos(s_humanBones[i].transform, p);
     }
     HttpJson(c, {{"ok", true}});
     return;
   }
   if (path == "/api/setbonerot") {
-    auto j = nlohmann::json::parse(body, nullptr, false);
-    int i = j.value("i", -1);
+    auto j = ParseJsonObject(body);
+    int i = JsonInt(j, "i", -1);
     if (i >= 0 && i < s_humanBoneCount && !s_humanBones[i].locked &&
         j.contains("q")) {
-      Quat q{0, 0, 0, 1};
-      const auto &qq = j["q"];
-      if (qq.is_array() && qq.size() >= 4) {
-        q.x = qq[0].get<float>();
-        q.y = qq[1].get<float>();
-        q.z = qq[2].get<float>();
-        q.w = qq[3].get<float>();
-      }
-      SetBoneLocalRot(s_humanBones[i].transform, NormQ(q));
+      Quat q;
+      if (ParseJsonQuat(j["q"], q))
+        SetBoneLocalRot(s_humanBones[i].transform, q);
     }
     HttpJson(c, {{"ok", true}});
     return;
   }
   if (path == "/api/pose") {
     auto j = nlohmann::json::parse(body, nullptr, false);
-    if (j.contains("pose")) {
+    if (j.is_object() && j.contains("pose") && j["pose"].is_array()) {
+      std::unordered_map<std::string_view, std::pair<void *, bool>> boneIndex;
+      boneIndex.reserve(s_allBones.size());
+      for (const auto &b : s_allBones)
+        boneIndex.try_emplace(std::string_view(b.name), b.transform, false);
+      for (int h = 0; h < s_humanBoneCount; h++) {
+        if (auto it = boneIndex.find(std::string_view(s_humanBones[h].name));
+            it != boneIndex.end())
+          it->second.second = s_humanBones[h].locked;
+      }
       int applied = 0;
       for (auto &e : j["pose"]) {
         if (!e.is_object())
           continue;
         void *tr = nullptr;
         bool locked = false;
-        if (e.contains("n")) {
+        if (e.contains("n") && e["n"].is_string()) {
           // 按名字匹配全骨骼（Blender 桥接主路径，含手指/配饰）
-          std::string nm = e["n"].get<std::string>();
-          for (size_t k = 0; k < s_allBones.size(); k++) {
-            if (strcmp(s_allBones[k].name, nm.c_str()) == 0) {
-              tr = s_allBones[k].transform;
-              for (int h = 0; h < s_humanBoneCount; h++) {
-                if (strcmp(s_humanBones[h].name, nm.c_str()) == 0) {
-                  locked = s_humanBones[h].locked;
-                  break;
-                }
-              }
-              break;
-            }
+          const std::string &nm = e["n"].get_ref<const std::string &>();
+          if (auto it = boneIndex.find(std::string_view(nm)); it != boneIndex.end()) {
+            tr = it->second.first;
+            locked = it->second.second;
           }
         } else if (e.contains("i")) {
-          int i = e.value("i", -1);
+          int i = JsonInt(e, "i", -1);
           if (i >= 0 && i < s_humanBoneCount) {
             tr = s_humanBones[i].transform;
             locked = s_humanBones[i].locked;
@@ -480,28 +562,23 @@ static void HandleRequest(SOCKET c, const std::string &path,
         }
         if (!tr || locked)
           continue;
+        bool boneChanged = false;
         if (e.contains("q")) {
-          Quat q{0, 0, 0, 1};
-          const auto &qq = e["q"];
-          if (qq.is_array() && qq.size() >= 4) {
-            q.x = qq[0].get<float>();
-            q.y = qq[1].get<float>();
-            q.z = qq[2].get<float>();
-            q.w = qq[3].get<float>();
+          Quat q;
+          if (ParseJsonQuat(e["q"], q)) {
+            SetBoneLocalRot(tr, q);
+            boneChanged = true;
           }
-          SetBoneLocalRot(tr, NormQ(q));
         }
         if (e.contains("p")) {
-          Vec3 p{0, 0, 0};
-          const auto &pp = e["p"];
-          if (pp.is_array() && pp.size() >= 3) {
-            p.x = pp[0].get<float>();
-            p.y = pp[1].get<float>();
-            p.z = pp[2].get<float>();
+          Vec3 p;
+          if (ParseJsonVec3(e["p"], p)) {
+            SetBoneLocalPos(tr, p);
+            boneChanged = true;
           }
-          SetBoneLocalPos(tr, p);
         }
-        applied++;
+        if (boneChanged)
+          applied++;
       }
       HttpJson(c, {{"ok", true}, {"applied", applied}});
       return;
@@ -522,10 +599,12 @@ static void HandleRequest(SOCKET c, const std::string &path,
   }
   if (path == "/api/drag") {
     // 拖拽关节点：旋转其父骨，让 骨i 在面板平面(世界XY)对准 (wx,wy)
-    auto j = nlohmann::json::parse(body, nullptr, false);
-    int i = j.value("i", -1);
-    float wx = j.value("wx", 0.0f), wy = j.value("wy", 0.0f);
-    if (i >= 0 && i < s_humanBoneCount && !s_humanBones[i].locked) {
+    auto j = ParseJsonObject(body);
+    int i = JsonInt(j, "i", -1);
+    float wx = j.contains("wx") && j["wx"].is_number() ? j["wx"].get<float>() : 0.0f;
+    float wy = j.contains("wy") && j["wy"].is_number() ? j["wy"].get<float>() : 0.0f;
+    if (i >= 0 && i < s_humanBoneCount && std::isfinite(wx) &&
+        std::isfinite(wy) && !s_humanBones[i].locked) {
       void *t = s_humanBones[i].transform;
       void *parent =
           g_transform_get_parent ? Invoke(g_transform_get_parent, t) : nullptr;
@@ -545,76 +624,69 @@ static void HandleRequest(SOCKET c, const std::string &path,
   // ---- 姿态预设库（WebUI 文字输入保存/载入，绕开游戏输入拦截）----
   if (path == "/api/poses") {
     nlohmann::json arr = nlohmann::json::array();
-    CreateDirectoryA(g_defaultPoseDir, nullptr);
-    std::string pat = std::string(g_defaultPoseDir) + "\\*.poser.json";
-    WIN32_FIND_DATAA fd;
-    HANDLE h = FindFirstFileA(pat.c_str(), &fd);
-    if (h != INVALID_HANDLE_VALUE) {
-      do {
-        if (!(fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)) {
-          std::string fn = fd.cFileName;
-          size_t dot = fn.rfind(".poser.json");
-          if (dot != std::string::npos)
-            fn = fn.substr(0, dot);
-          arr.push_back(fn);
-        }
-      } while (FindNextFileA(h, &fd));
-      FindClose(h);
+    for (std::string &fn : ListPoseFileNamesUtf8()) {
+      size_t dot = fn.rfind(".poser.json");
+      if (dot != std::string::npos)
+        fn.resize(dot);
+      arr.push_back(std::move(fn));
     }
     HttpJson(c, {{"ok", true}, {"poses", arr}});
     return;
   }
   if (path == "/api/poses/save") {
-    auto j = nlohmann::json::parse(body, nullptr, false);
-    std::string name = j.value("name", "");
+    auto j = ParseJsonObject(body);
+    std::string name = j.contains("name") && j["name"].is_string()
+                           ? j["name"].get<std::string>()
+                           : std::string();
     if (name.empty()) {
       char buf[64];
       RefreshPoseList();
       MakeNextPoseName(buf, sizeof(buf));
       name = buf;
     }
-    bool bad = name.size() > 64;
-    for (char ch : name)
-      if (strchr("\\/:*?\"<>|", ch)) { bad = true; break; }
-    if (!bad && s_humanBoneCount > 0) {
-      CreateDirectoryA(g_defaultPoseDir, nullptr);
+    if (IsValidPoseFileStem(name) && s_humanBoneCount > 0) {
+      const std::wstring wpath = PoseStemWidePath(name, true);
       PoseDoc doc = CapturePoseDoc(name.c_str());
       std::string json = PoseToJson(doc);
-      std::string path = std::string(g_defaultPoseDir) + "\\" + name + ".poser.json";
-      FILE *f = nullptr;
-      if (fopen_s(&f, path.c_str(), "wb") == 0 && f) {
-        fwrite(json.data(), 1, json.size(), f);
-        fclose(f);
-        HttpJson(c, {{"ok", true}});
-        return;
+      FILE *f = wpath.empty() ? nullptr : _wfopen(wpath.c_str(), L"wb");
+      if (f) {
+        bool ok = fwrite(json.data(), 1, json.size(), f) == json.size();
+        if (fclose(f) != 0) ok = false;
+        if (ok) {
+          HttpJson(c, {{"ok", true}});
+          return;
+        }
       }
     }
     HttpJson(c, {{"ok", false}, {"err", "save failed"}});
     return;
   }
   if (path == "/api/poses/load") {
-    auto j = nlohmann::json::parse(body, nullptr, false);
-    std::string name = j.value("name", "");
-    bool bad = name.empty();
-    for (char ch : name)
-      if (strchr("\\/:*?\"<>|", ch)) { bad = true; break; }
-    if (!bad) {
-      std::string path = std::string(g_defaultPoseDir) + "\\" + name + ".poser.json";
-      FILE *f = nullptr;
-      if (fopen_s(&f, path.c_str(), "rb") == 0 && f) {
+    auto j = ParseJsonObject(body);
+    std::string name = j.contains("name") && j["name"].is_string()
+                           ? j["name"].get<std::string>()
+                           : std::string();
+    if (IsValidPoseFileStem(name)) {
+      const std::wstring wpath = PoseStemWidePath(name, false);
+      FILE *f = wpath.empty() ? nullptr : _wfopen(wpath.c_str(), L"rb");
+      if (f) {
         fseek(f, 0, SEEK_END);
         long sz = ftell(f);
-        fseek(f, 0, SEEK_SET);
-        std::string text(sz > 0 ? sz : 0, '\0');
-        if (sz > 0)
-          fread(&text[0], 1, (size_t)sz, f);
-        fclose(f);
-        try {
-          PoseDoc doc = PoseFromJson(text);
-          ApplyPoseDoc(doc);
-          HttpJson(c, {{"ok", true}});
-          return;
-        } catch (...) {
+        if (sz > 0 && sz <= 16 * 1024 * 1024) {
+          fseek(f, 0, SEEK_SET);
+          std::string text(static_cast<size_t>(sz), '\0');
+          size_t got = fread(&text[0], 1, static_cast<size_t>(sz), f);
+          fclose(f);
+          text.resize(got);
+          try {
+            PoseDoc doc = PoseFromJson(text);
+            ApplyPoseDoc(doc);
+            HttpJson(c, {{"ok", true}});
+            return;
+          } catch (...) {
+          }
+        } else {
+          fclose(f);
         }
       }
     }
@@ -622,16 +694,16 @@ static void HandleRequest(SOCKET c, const std::string &path,
     return;
   }
   if (path == "/api/poses/delete") {
-    auto j = nlohmann::json::parse(body, nullptr, false);
-    std::string name = j.value("name", "");
-    bool bad = name.empty();
-    for (char ch : name)
-      if (strchr("\\/:*?\"<>|", ch)) { bad = true; break; }
-    if (!bad) {
-      std::string path = std::string(g_defaultPoseDir) + "\\" + name + ".poser.json";
-      DeleteFileA(path.c_str());
-      HttpJson(c, {{"ok", true}});
-      return;
+    auto j = ParseJsonObject(body);
+    std::string name = j.contains("name") && j["name"].is_string()
+                           ? j["name"].get<std::string>()
+                           : std::string();
+    if (IsValidPoseFileStem(name)) {
+      const std::wstring wpath = PoseStemWidePath(name, false);
+      if (!wpath.empty() && DeleteFileW(wpath.c_str())) {
+        HttpJson(c, {{"ok", true}});
+        return;
+      }
     }
     HttpJson(c, {{"ok", false}});
     return;
@@ -660,20 +732,26 @@ static void HandleClient(SOCKET c) {
       req.append(buf,n);if(req.size()>32768)throw std::runtime_error("HTTP header too large");
     }
     std::string method, path, body;
+    size_t eol = req.find("\r\n");
     size_t sp = req.find(' ');
-    if (sp != std::string::npos) {
+    if (sp != std::string::npos && (eol == std::string::npos || sp < eol)) {
       method = req.substr(0, sp);
       size_t sp2 = req.find(' ', sp + 1);
-      if (sp2 != std::string::npos)
+      if (sp2 != std::string::npos && (eol == std::string::npos || sp2 <= eol))
         path = req.substr(sp + 1, sp2 - sp - 1);
+      size_t qm = path.find('?');
+      if (qm != std::string::npos)
+        path.resize(qm);
     }
     size_t hb = req.find("\r\n\r\n");
     std::string header=req.substr(0,hb);std::transform(header.begin(),header.end(),header.begin(),[](unsigned char x){return char(std::tolower(x));});
     size_t length=0;auto cl=header.find("\r\ncontent-length:");
     if(cl!=header.npos) {
       size_t start=cl+17,end=header.find("\r\n",start);auto value=header.substr(start,end-start);
-      size_t used=0;length=std::stoull(value,&used);
-      if(value.find_first_not_of(" \t",used)!=value.npos||length>blender_bridge::MaxPacket)throw std::runtime_error("Invalid HTTP body length");
+      size_t first=value.find_first_not_of(" \t");
+      if(first==value.npos||value[first]<'0'||value[first]>'9')throw std::runtime_error("Invalid HTTP body length");
+      size_t used=0;length=std::stoull(value.substr(first),&used);
+      if(value.find_first_not_of(" \t",first+used)!=value.npos||length>blender_bridge::MaxPacket)throw std::runtime_error("Invalid HTTP body length");
     }
     if(header.find("transfer-encoding:")!=header.npos)throw std::runtime_error("Chunked requests are unsupported");
     body=req.substr(hb+4);
@@ -698,7 +776,10 @@ static void HandleClient(SOCKET c) {
 
 static DWORD WINAPI WebServerThread(LPVOID) {
   WSADATA wsa;
-  WSAStartup(MAKEWORD(2, 2), &wsa);
+  if (WSAStartup(MAKEWORD(2, 2), &wsa) != 0) {
+    Log("[WEB] WSAStartup failed");
+    return 0;
+  }
   // Attach only for HandleAttachedRequest, never during network waits.
   SOCKET s = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
   if (s == INVALID_SOCKET) {
@@ -718,7 +799,12 @@ static DWORD WINAPI WebServerThread(LPVOID) {
     WSACleanup();
     return 0;
   }
-  listen(s, 8);
+  if (listen(s, 8) != 0) {
+    Log("[WEB] listen 127.0.0.1:%d failed", g_webPort);
+    closesocket(s);
+    WSACleanup();
+    return 0;
+  }
   Log("[WEB] UI server: http://127.0.0.1:%d", g_webPort);
   g_webRunning = !RuntimeClosing()&&!poser_close::Closing();
   while (g_webRunning && !RuntimeClosing()) {
@@ -745,8 +831,14 @@ static DWORD WINAPI WebServerThread(LPVOID) {
 }
 
 static void StartWebServer() {
-  if (RuntimeClosing() || poser_close::Closing() || g_webRunning || g_webThreadHandle)
+  if (RuntimeClosing() || poser_close::Closing() || g_webRunning)
     return;
+  if (g_webThreadHandle) {
+    if (WaitForSingleObject(g_webThreadHandle, 0) != WAIT_OBJECT_0)
+      return;
+    CloseHandle(g_webThreadHandle);
+    g_webThreadHandle = nullptr;
+  }
   g_webThreadHandle=CreateThread(nullptr, 0, WebServerThread, nullptr, 0, nullptr);
 }
 
@@ -784,7 +876,7 @@ label{display:block;margin-top:8px;font-size:12px;color:#aaa}
   <label>位置 Z</label><div class="sl"><input type="range" id="pz" min="-3" max="3" step="0.01" value="0"><span id="pzv">0</span></div>
 </div>
 <script>
-const API='http://127.0.0.1:18923';
+const API=window.location.origin;
 const cv=document.getElementById('cv'),ctx=cv.getContext('2d');
 let bones=[],selected=-1,frozen=false;
 function fit(){cv.width=cv.clientWidth;cv.height=cv.clientHeight;}
@@ -877,9 +969,10 @@ function slider(id,axis){
   manualSlider(el,lab,()=>{base=parseFloat(el.value);});
   el.addEventListener('pointerdown',()=>{base=parseFloat(el.value);});
   el.addEventListener('input',()=>{
-    const d=parseFloat(el.value)-base;
+    const v=parseFloat(el.value),d=v-base;
+    base=v;
     lab.textContent=el.value;
-    if(selected>=0)post('/api/setrot',{i:selected,axis,d});
+    if(selected>=0&&d!==0)post('/api/setrot',{i:selected,axis,d});
   });
 }
 slider('rx',0);slider('ry',1);slider('rz',2);
@@ -890,9 +983,10 @@ function posSlider(id,key){
   manualSlider(el,lab,()=>{base=parseFloat(el.value);});
   el.addEventListener('pointerdown',()=>{base=parseFloat(el.value);});
   el.addEventListener('input',()=>{
-    const d=parseFloat(el.value)-base;
+    const v=parseFloat(el.value),d=v-base;
+    base=v;
     lab.textContent=el.value;
-    if(selected>=0)post('/api/setpos',{i:selected,[key]:d});
+    if(selected>=0&&d!==0)post('/api/setpos',{i:selected,[key]:d});
   });
 }
 posSlider('px','x');posSlider('py','y');posSlider('pz','z');

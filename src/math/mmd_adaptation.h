@@ -338,7 +338,6 @@ inline RigDefinition AdaptRig(const RigDefinition &base,
       b.grantPosition = e.grantPosition;
       b.grantLocal = true;
     }
-    rest(k);
   }
   r.finish(); // Reject parent/grant cycles before replacing a usable rig.
   for (const auto &kv : a.tracks)

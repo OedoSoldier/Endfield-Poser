@@ -219,10 +219,17 @@ static void ClothInstallInputTraceMainThread() {
     }
     if (matches != 1) teamCallsite = nullptr;
   }
-  if (!Hook(valid, "DynamicBoneTransformManager.ValidPosition(input observer)",
-            (void *)ClothInputNativeValid, (void **)&s_clothInputOriginalValid) ||
+  const bool validHooked = Hook(valid, "DynamicBoneTransformManager.ValidPosition(input observer)",
+                                (void *)ClothInputNativeValid, (void **)&s_clothInputOriginalValid);
+  if (!validHooked ||
       !Hook(update, "ClothManager.ClothUpdate(input observer)",
             (void *)ClothInputNativeUpdate, (void **)&s_clothInputOriginalUpdate)) {
+    if (validHooked) {
+      if (MH_DisableHook(destination) == MH_OK && MH_RemoveHook(destination) == MH_OK)
+        s_clothInputOriginalValid = nullptr;
+      else
+        Log("[CLOTH-INPUT-HOOK] installFailed=1 rollbackFailed=1 retainedTrampolines=1 observationEnabled=0");
+    }
     ClothInputIssue("native-input-hook-install-failed"); ClothRejectCompatibility("native-input-hook-install-failed"); return;
   }
   s_clothInputUpdateCode = code;
@@ -285,9 +292,16 @@ static void ClothLoadPreparedCatalog() {
   Log("[CLOTH-RESOURCES] embeddedReady=%d elapsedMs=%llu win32=%lu decodedBeforeHooks=1 playbackDecode=0",
       resourcesReady,(unsigned long long)(GetTickCount64()-resourceStart),resourceError);
   std::vector<unsigned char> buffer;DWORD error=0;
-  const auto source=eiem_cloth_cache::LoadBytes(module,buffer,error);
+  const void *embeddedBytes=nullptr;DWORD embeddedSize=0;
+  eiem_cloth_cache::Source source=eiem_cloth_cache::Source::Rejected;
+  if(resourcesReady && eiem_cloth_resource::Embedded.Get(4305,embeddedBytes,embeddedSize)) {
+    source=eiem_cloth_cache::Source::Embedded;
+  } else {
+    source=eiem_cloth_cache::LoadBytes(module,buffer,error);
+    embeddedBytes=buffer.data();embeddedSize=DWORD(buffer.size());
+  }
   s_clothBoneCatalogSource=eiem_cloth_cache::SourceName(source);
-  if(source==eiem_cloth_cache::Source::Rejected || !s_clothBoneCache.Parse(buffer.data(),buffer.size())) {
+  if(source==eiem_cloth_cache::Source::Rejected || !s_clothBoneCache.Parse(static_cast<const unsigned char*>(embeddedBytes),embeddedSize)) {
     Log("[CLOTH-CATALOG] source=%s status=rejected win32=%lu original-components-unchanged=1",s_clothBoneCatalogSource,error);
     s_clothBoneCatalogSource="rejected";s_clothBoneCatalog.clear();return;
   }

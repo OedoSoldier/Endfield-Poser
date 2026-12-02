@@ -24,6 +24,7 @@ static std::vector<MmdSavedTransform> connectedPose;
 static SMCMotionFrame connectedFace;
 static mmd_camera::Request connectedCamera;
 static bool loading=false;
+static std::mutex loadedFileMutex;
 static std::string loadedFile;
 static auto &loader=*new std::future<std::shared_ptr<blender_bridge::Clip>>;
 static std::atomic<int> localCommand{0};
@@ -119,7 +120,14 @@ static Json BuildScene() {
   for(const auto &c:catalog)currentFaces[c.name]=0.f;
   if(adoptedMotion) {
     const auto faces=m.editedBody&&m.editedBody->hasFaces?m.editedBody->sample(savedTimeline.seconds).faces:std::map<std::string,float>{};
-    for(const auto &track:m.clip.morphs)currentFaces[track.first]=m.editedBody&&m.editedBody->hasFaces&&!m.editedFaceOverrides.count(track.first)?faces.at(track.first):mmd::SampleMorph(track.second,savedTimeline.seconds*30);
+    for(const auto &track:m.clip.morphs) {
+      if(m.editedBody&&m.editedBody->hasFaces&&!m.editedFaceOverrides.count(track.first)) {
+        auto it=faces.find(track.first);
+        currentFaces[track.first]=it!=faces.end()?it->second:0.f;
+      } else {
+        currentFaces[track.first]=mmd::SampleMorph(track.second,savedTimeline.seconds*30);
+      }
+    }
   }
   else if(s_mmdFaceMode&&s_manualFace.applied&&s_manualFace.owner==s.animator)
     for(size_t i=0;i<s_manualFace.controls.size();++i)currentFaces[s_manualFace.controls[i].name]=s_manualFace.weights[i];
@@ -160,6 +168,7 @@ static Json Begin(bool useMotion=true) {
     auto previous=m.session;
     m.preview=true;MmdCaptureSession(true);m.preview=false;
     m.session.cameraSession=previous.cameraSession;m.session.anchorWorld=previous.anchorWorld;
+    m.session.anchorWorldInverse=previous.anchorWorldInverse;m.session.anchorWorldInverseValid=previous.anchorWorldInverseValid;
     m.session.cameraBasis=previous.cameraBasis;m.session.visibility=previous.visibility;
   }
   // Hold exactly the last rendered MMD frame, without advancing or restoring it.
@@ -194,7 +203,14 @@ static Json Sample(double seconds) {
     bones.push_back({{"i",i},{"p",V(p)},{"q",Q(q)},{"s",V(scale)}});
   }
   for(auto &c:controls)faces[c.first]=0;
-  for(auto &track:m.clip.morphs)if(controls.count(track.first))faces[track.first]=m.editedBody&&m.editedBody->hasFaces&&!m.editedFaceOverrides.count(track.first)?m.editedFaces[track.first]:mmd::SampleMorph(track.second,seconds*30);
+  for(auto &track:m.clip.morphs)if(controls.count(track.first)) {
+    if(m.editedBody&&m.editedBody->hasFaces&&!m.editedFaceOverrides.count(track.first)) {
+      auto it=m.editedFaces.find(track.first);
+      faces[track.first]=it!=m.editedFaces.end()?it->second:0.f;
+    } else {
+      faces[track.first]=mmd::SampleMorph(track.second,seconds*30);
+    }
+  }
   Json camera=nullptr;auto &keys=MmdCameraKeys();
   if(m.editedCamera) {
     auto pose=blender_bridge::PlaceCamera(m.editedCamera->sample(seconds-m.cameraSettings.timeOffset),
@@ -213,12 +229,21 @@ static void Apply(const blender_bridge::Frame &f) {
   mmd_camera::SetFixed(false);
   Quat basis=f.hasAnchor?NormQ(mmd::Rotation(s.anchorWorld)*Conj(f.anchor)):Quat{};
   mmd_camera::Write(g_transform_set_position,s.root,s.anchorWorld.position()+basis*f.root);
+  MmdEnsureHumanBoneForAll(s);
+  if(s.rootHumanBone>=0&&s.rootHumanBone<s_humanBoneCount&&
+     s_humanBones[s.rootHumanBone].transform==s.root)
+    s_humanBones[s.rootHumanBone].localPos=GetBoneLocalPos(s.root);
   for(const auto &b:f.bones) {
     if(!editable[b.index])continue;
-    MmdRawPose(s_allBones[b.index].transform,b.position,b.rotation);
+    void *t=s_allBones[b.index].transform;
+    MmdRawPose(t,b.position,b.rotation);
     if(b.hasScale)MmdWriteBoneScale(s,b.index,b.scale);
+    int h=size_t(b.index)<s.humanBoneForAll.size()?s.humanBoneForAll[b.index]:-1;
+    if(h>=0&&h<s_humanBoneCount&&s_humanBones[h].transform==t) {
+      s_humanBones[h].localPos=b.position;
+      s_humanBones[h].localRot=b.rotation;
+    }
   }
-  CapturePoseSnapshot();
   SMCMotionFrame face;face.active=true;face.animator=s.animator;face.generation=s_faceGeneration;
   face.profile=s_characterProfile;face.settings=g_mmd.faceSettings;
   for(const auto &item:f.faces) {
@@ -240,7 +265,7 @@ static void Apply(const blender_bridge::Frame &f) {
       face.eyeDriven[e]=true;face.eyes[e]=s_allBones[b.index].transform;face.eyeRotation[e]=b.rotation;
     }
   if(!f.preserveFace)SMCMotionPublish(face);
-  mmd::MotionClip visibility;visibility.visibility.push_back({0,f.visible});MmdApplyVisibility(s,visibility,0);
+  MmdApplyVisibility(s,f.visible,0);
   if(f.camera.active) {
     const auto &c=f.camera;mmd::CameraPose p;p.position=s.anchorWorld.position()+basis*c.position;
     p.target=s.anchorWorld.position()+basis*c.target;p.rotation=NormQ(basis*c.rotation);p.fov=c.fov;p.orthoSize=c.size;p.perspective=c.perspective;
@@ -263,6 +288,7 @@ static bool Tick() {
   if(hasFrame)MmdHideProps();return true;
 }
 static Json Execute(const std::string &path,const Json &j) {
+  if(!j.is_object())return Error("Expected a JSON object");
   if(!poser_agreement::Allowed())return Error("Accept the agreement in the game panel first");
   if(path=="status")return {{"ok",true},{"protocol",blender_bridge::Protocol},{"active",Live()},{"session",session},{"status",status},{"loading",g_mmd.loading}};
   if(path=="load_vmd") {
@@ -310,13 +336,15 @@ static void Service() {
       auto clip=loader.get();
       if(clip) {
         if(g_mmd.session.active||MmdSquadBusy())throw std::runtime_error("Stop playback before loading an edited file");
+        std::string file;
+        {std::lock_guard<std::mutex> fl(loadedFileMutex);file=loadedFile;}
         if(clip->cameraOnly) {
-          g_mmd.editedCamera=clip;g_mmd.editedCameraFile=loadedFile;
+          g_mmd.editedCamera=clip;g_mmd.editedCameraFile=file;
           g_mmd.cameraSettings.enabled=true;status=u8"镜头已载入，使用 MMD 时间轴播放";
         } else {
           // Legacy combined files retain expression tracks. Camera is now a
           // separately selected source and cannot replace the chosen lens here.
-          g_mmd.editedBody=clip;g_mmd.editedBodyFile=loadedFile;g_mmd.editedFaceOverrides.clear();
+          g_mmd.editedBody=clip;g_mmd.editedBodyFile=file;g_mmd.editedFaceOverrides.clear();
           g_mmd.editedBoneMap.clear();
           g_mmd.clip.bones.clear();
           g_mmd.clip.ik.clear();
@@ -343,7 +371,8 @@ static void Service() {
   }
 }
 static void OpenEditedMotion(bool camera=false) {
-  if(loading||RuntimeClosing())return;loading=true;closing=false;HWND owner=g_gameHwnd;
+  if(loading||closing.load()||RuntimeClosing()||poser_close::Closing())return;
+  loading=true;HWND owner=g_gameHwnd;
   loader=std::async(std::launch::async,[owner,camera]() -> std::shared_ptr<blender_bridge::Clip> {
     wchar_t path[32768]={};OPENFILENAMEW dialog{};dialog.lStructSize=sizeof(dialog);dialog.hwndOwner=owner;
     dialog.lpstrFilter=camera?L"Blender 镜头 (*.epcamera)\0*.epcamera\0":L"Blender 骨架动作 (*.epmotion)\0*.epmotion\0";dialog.lpstrFile=path;dialog.nMaxFile=32768;
@@ -358,20 +387,33 @@ static void OpenEditedMotion(bool camera=false) {
     std::ifstream stream{std::filesystem::path(path)};Json data;stream>>data;
     auto clip=std::make_shared<blender_bridge::Clip>(blender_bridge::Clip::Parse(data));
     if(clip->cameraOnly!=camera)throw std::runtime_error("Select the matching motion/camera file type");
-    loadedFile=mmd::Utf8(path);return clip;
+    {std::lock_guard<std::mutex> fl(loadedFileMutex);loadedFile=mmd::Utf8(path);}
+    return clip;
   });
 }
-static void Shutdown() {
+static std::future<std::shared_ptr<blender_bridge::Clip>> BeginShutdownTakeLoader() {
   closing=true;
   if(HWND dialog=fileDialog.load())PostMessageW(dialog,WM_CLOSE,0,0);
   {std::lock_guard<std::mutex> lock(queueMutex);
     for(auto &cmd:queue){cmd->cancelled=true;cmd->result.set_value(Error("Plugin is closing"));}queue.clear();}
-  if(loading&&loader.valid()){loader.wait();loading=false;}
+  std::future<std::shared_ptr<blender_bridge::Clip>> pending;
+  if(loading){pending=std::move(loader);loading=false;}
+  return pending;
+}
+static void Shutdown() {
+  auto pending=BeginShutdownTakeLoader();
+  if(pending.valid())pending.wait();
 }
 static Json Request(const std::string &path,const Json &j) {
-  if(RuntimeClosing()||closing)return Error("Game is closing");
+  if(!j.is_object())return Error("Expected a JSON object");
+  if(RuntimeClosing()||closing||poser_close::Closing())return Error("Game is closing");
   auto cmd=std::make_shared<Command>();cmd->path=path;cmd->body=j;auto done=cmd->result.get_future();
-  {std::lock_guard<std::mutex> lock(queueMutex);if(queue.size()>=8)return {{"ok",false},{"retryable",true},{"error","Blender request queue is full"}};queue.push_back(cmd);}
+  {
+    std::lock_guard<std::mutex> lock(queueMutex);
+    if(RuntimeClosing()||closing||poser_close::Closing())return Error("Game is closing");
+    if(queue.size()>=8)return {{"ok",false},{"retryable",true},{"error","Blender request queue is full"}};
+    queue.push_back(cmd);
+  }
   if(done.wait_for(std::chrono::seconds(2))!=std::future_status::ready) {cmd->cancelled=true;return {{"ok",false},{"retryable",true},{"error","Game update timed out; enter a playable scene"}};}
   return done.get();
 }

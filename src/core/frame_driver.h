@@ -19,6 +19,8 @@ static std::atomic<unsigned> g_frameBusy{0};
 static std::atomic<DWORD> g_frameGameThreadId{0};
 static HANDLE g_frameWorker = nullptr, g_frameStop = nullptr;
 static void *g_frameCountMethod = nullptr;
+using FrameCountIcallFn = int (*)();
+static FrameCountIcallFn g_frameCountIcall = nullptr;
 static poser::FrameCadence g_frameCadence;
 static poser::FrameCadence g_maintenanceCadence;
 struct FrameDiagnostics {
@@ -104,7 +106,11 @@ static bool RunFrameTick(bool fromGame, int frame = -1, int source = 1) {
   return true;
 }
 static int ReadUnityFrameCount() {
+  if (RuntimeClosing())
+    return -1;
   __try {
+    if (g_frameCountIcall)
+      return g_frameCountIcall();
     void *boxed = Invoke(g_frameCountMethod, nullptr);
     return boxed ? *reinterpret_cast<int *>(static_cast<char *>(boxed) + 16)
                  : -1;
@@ -193,7 +199,7 @@ static void __fastcall FrameSrpLoop(void *pipeline, void *loop, void *requests,
 static bool FrameParameterClass(void *method, int index, const char *space,
                                 const char *name) {
   if (!il2cpp_method_get_param || !il2cpp_class_from_type ||
-      !il2cpp_class_get_namespace)
+      !il2cpp_class_get_name || !il2cpp_class_get_namespace)
     return false;
   void *klass = il2cpp_class_from_type(il2cpp_method_get_param(method, index));
   if (!klass)
@@ -231,13 +237,16 @@ static void InstallFrameHook() {
   void *camera = FindClass("UnityEngine", "Camera", assemblies, count);
   void *time = FindClass("UnityEngine", "Time", assemblies, count);
   g_frameCountMethod = FindMethod(time, "get_frameCount", 0);
-  bool ok = g_frameCountMethod &&
+  g_frameCountIcall = il2cpp_resolve_icall
+      ? reinterpret_cast<FrameCountIcallFn>(il2cpp_resolve_icall("UnityEngine.Time::get_frameCount"))
+      : nullptr;
+  bool ok = (g_frameCountIcall || g_frameCountMethod) &&
             Hook(FindMethod(camera, "FireOnPreCull", 1), "Camera.FireOnPreCull",
                  (void *)FrameCameraPreCull, (void **)&g_originalPreCull);
   void *manager = FindClass("UnityEngine.Rendering", "RenderPipelineManager",
                             assemblies, count);
   bool srp=false;int srpArity=0;
-  if(g_frameCountMethod)for(int arity:{3,4}) {
+  if(g_frameCountIcall||g_frameCountMethod)for(int arity:{3,4}) {
     auto method=FindMethod(manager,"DoRenderLoop_Internal",arity);
     const bool valid=ValidateSrpSignature(method);
     Log("[FRAME] SRP candidate arity=%d method=%p signature=%d",arity,method,int(valid));
@@ -295,8 +304,12 @@ static void StartGameFrameDriver() {
   g_lastRenderTick.store(-1e30);
   g_frameRunning.store(true);
   g_frameWorker = CreateThread(nullptr, 0, FrameWorker, nullptr, 0, nullptr);
-  if (!g_frameWorker)
+  if (!g_frameWorker) {
+    g_frameRunning.store(false);
+    CloseHandle(g_frameStop);
+    g_frameStop = nullptr;
     Log("[FRAME] cannot create fallback worker");
+  }
 }
 static void StopGameFrameDriver() {
   g_frameRunning.store(false);

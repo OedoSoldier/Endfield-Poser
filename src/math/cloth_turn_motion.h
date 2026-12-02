@@ -35,10 +35,9 @@ inline Part Classify(std::string name) {
     if(name.find(key)!=name.npos)return Part::Belt;
   for(const char *key:{"ribbon","robbin","_robin","piaodai","scarf","streamer"})
     if(name.find(key)!=name.npos)return Part::Ribbon;
-  for(const char *key:{"coat","cloak","cape","skirt","dress","ribbon","robbin","sleeve","cloth","scarf","apron","tie","rope","strap","pants"})
+  for(const char *key:{"coat","cloak","cape","skirt","dress","sleeve","cloth","apron","pants"})
     if(name.find(key)!=name.npos)return Part::Cloth;
-  for(const char *key:{"bag","lantern","pendant","props","acc_","hat","wing","armband"})
-    if(name.find(key)!=name.npos)return Part::Accessory;
+  if(name.find("hat")!=name.npos)return Part::Accessory;
   return Part::None; // Only already simulated, recognized flexible parts.
 }
 struct Pose {Vec3 position;Quat rotation;};

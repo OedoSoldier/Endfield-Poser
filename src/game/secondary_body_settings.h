@@ -34,7 +34,10 @@ inline void SaveSettings() {
       {"frequency",settings.frequency},{"damping",settings.damping},{"angle_limit",settings.angleLimit},{"offset_limit",settings.offsetLimit}};
     auto path=std::filesystem::path(PoserFilePath(L"secondary_body.json")),temp=path;temp+=L".tmp";
     {std::ofstream f(temp,std::ios::binary);f<<j.dump(2);f.close();if(!f)throw std::runtime_error("write failed");}
-    if(!MoveFileExW(temp.c_str(),path.c_str(),MOVEFILE_REPLACE_EXISTING|MOVEFILE_WRITE_THROUGH))throw std::runtime_error("replace failed");
+    if(!MoveFileExW(temp.c_str(),path.c_str(),MOVEFILE_REPLACE_EXISTING|MOVEFILE_WRITE_THROUGH)) {
+      DeleteFileW(temp.c_str());
+      throw std::runtime_error("replace failed");
+    }
     settingsStatus=u8"已保存第二骨骼物理设置";
   }catch(const std::exception &e){settingsStatus=u8"保存失败，原文件保留";Log("[BODY-PHYSICS] settings: %s",e.what());}
 }

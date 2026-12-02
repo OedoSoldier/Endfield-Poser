@@ -42,11 +42,16 @@ static void DrawMmdFaceSection() {
   const char *groups[]={"",u8"眉毛",u8"眼睛",u8"嘴部",u8"其他"};
   int unavailable=0;for(const auto &c:face.controls)if(!SMCManualSource(c))++unavailable;
   if(unavailable)ImGui::TextDisabled(u8"已隐藏 %d 项当前角色不可用的表情",unavailable);
+  const bool hasFilter = g_mmdFaceFilter[0] != '\0';
   for(int group=1;group<=4;++group) {
     int visible=0;
     for(int i=0;i<int(face.controls.size());++i) {
-      const auto &c=face.controls[i];auto label=mmd_face_controls::Label(c.name,c.panel,i);
-      if(SMCManualSource(c)&&c.panel==group&&(!g_mmdFaceFilter[0]||strstr(label.c_str(),g_mmdFaceFilter)||strstr(c.name.c_str(),g_mmdFaceFilter)))++visible;
+      const auto &c=face.controls[i];
+      if(c.panel!=group||!SMCManualSource(c))continue;
+      if(!hasFilter) { ++visible; continue; }
+      if(strstr(c.name.c_str(),g_mmdFaceFilter)) { ++visible; continue; }
+      auto label=mmd_face_controls::Label(c.name,c.panel,i);
+      if(strstr(label.c_str(),g_mmdFaceFilter))++visible;
     }
     if(!visible)continue;
     ImGui::PushID(group);
@@ -55,10 +60,12 @@ static void DrawMmdFaceSection() {
       if(ImGui::SmallButton(u8"本组归零"))face.clear(group);
       ImGui::EndDisabled();
       for(int i=0;i<int(face.controls.size());++i) {
-        const auto &c=face.controls[i];auto label=mmd_face_controls::Label(c.name,c.panel,i);
-        if(c.panel!=group||(g_mmdFaceFilter[0]&&!strstr(label.c_str(),g_mmdFaceFilter)&&!strstr(c.name.c_str(),g_mmdFaceFilter)))continue;
+        const auto &c=face.controls[i];
+        if(c.panel!=group)continue;
         int source=SMCManualSource(c);
         if(!source)continue;
+        auto label=mmd_face_controls::Label(c.name,c.panel,i);
+        if(hasFilter&&!strstr(label.c_str(),g_mmdFaceFilter)&&!strstr(c.name.c_str(),g_mmdFaceFilter))continue;
         ImGui::PushID(i);
         ImGui::TextUnformatted(label.c_str());
         if(ImGui::IsItemHovered()) {
@@ -121,8 +128,15 @@ static void DrawSMCSection() {
 
   ImGui::BeginChild("##smclist", poser_ui::Size(0, s_blendShapes.empty()?0.f:260.f), false);
   int count = SMCSliderCount();
-  auto catalog=SMCManualCatalog();
-  for (int i = 0; i < count; i++) {
+  static int s_cachedCatalogCount = -1;
+  static std::vector<mmd_face_controls::Native> s_cachedCatalog;
+  if (s_cachedCatalogCount != s_extraMorphCount) {
+    s_cachedCatalog = SMCManualCatalog();
+    s_cachedCatalogCount = s_extraMorphCount;
+  }
+  const auto &catalog = s_cachedCatalog;
+  const int limit = (std::min)(count, int(catalog.size()));
+  for (int i = 0; i < limit; i++) {
     if(!SMCNativeChannelReady(i))continue;
     auto label=mmd_face_controls::Label(catalog[i].name,catalog[i].panel,i);
     float v = SMCSliderValue(i);

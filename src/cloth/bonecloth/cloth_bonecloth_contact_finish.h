@@ -131,7 +131,7 @@ static void ClothFinishCaptureActors(bool reduce,const void *job,int *count,cons
     int batch,ClothInputJobHandle input,ClothInputJobHandle output,void *method,void *caller) {
   if(!ClothOnMainThread()||s_clothInputUpdateDepth!=1)return;
   for(unsigned actor=0;actor<ClothActorCount;++actor) {
-    const auto &view=s_clothFinishViews.values[actor];if(!view||!view->Ready())continue;
+    const auto *view=s_clothFinishViews.TryAt(actor);if(!view||!view->Ready())continue;
     ClothActorScope scope(actor);ClothFinishCaptureProtected(reduce,job,count,ref,batch,input,output,method,caller);
   }
 }
@@ -184,7 +184,7 @@ static ClothInputJobHandle *__fastcall ClothFinishDistance(ClothInputJobHandle *
   // Validate every actor against the same original dependency, but chain each
   // appended solver through the previous actor's output handle.
   for(unsigned actor=0;actor<ClothActorCount;++actor) {
-    const auto &view=s_clothFinishViews.values[actor];if(!view||!view->Ready())continue;
+    const auto *view=s_clothFinishViews.TryAt(actor);if(!view||!view->Ready())continue;
     ClothActorScope scope(actor);ClothFinishDistanceActor(result,self,input,caller);
   }
   return returned;

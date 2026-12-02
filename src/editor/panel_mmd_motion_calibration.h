@@ -20,7 +20,7 @@ static const char *MmdCalibrationJointName(int role) {
     u8"右拇指根节", u8"右拇指中节", u8"右拇指末节", u8"右食指根节", u8"右食指中节", u8"右食指末节",
     u8"右中指根节", u8"右中指中节", u8"右中指末节", u8"右无名指根节", u8"右无名指中节", u8"右无名指末节",
     u8"右小指根节", u8"右小指中节", u8"右小指末节", u8"上胸部"};
-  return names[role];
+  return (role >= 0 && role < 55) ? names[role] : "";
 }
 static void DrawMmdCalibrationJoint(mmd::MotionCalibration &s, int role, bool linked) {
   ImGui::PushID(role);
@@ -161,7 +161,7 @@ static void DrawMmdMotionCalibrationPanel() {
   ImGui::BeginChild("##motion-sizing-scroll", ImVec2(0, 0), false);
   ImGui::BeginDisabled(!s.enabled);
   if (ImGui::CollapsingHeader(u8"四肢伸展与手脚落点", ImGuiTreeNodeFlags_DefaultOpen)) {
-    ImGui::TextWrapped(u8"100% 保留原伸展；降低可收近手脚。只调整动作，身体骨长不变，超出可达范围时自动限位。");
+    ImGui::TextWrapped(u8"100%% 保留原伸展；降低可收近手脚。只调整动作，身体骨长不变，超出可达范围时自动限位。");
     static int limb = 0;
     ImGui::Combo(u8"部位", &limb, u8"左臂\0右臂\0左腿\0右腿\0");
     auto &l = s.limbs[limb];
@@ -186,7 +186,7 @@ static void DrawMmdMotionCalibrationPanel() {
     } else if (!target && m.session.active && m.session.bodyOwned) status(m.mapper.output);
   }
   if (ImGui::CollapsingHeader(u8"逐关节比例与偏移")) {
-    ImGui::TextWrapped(u8"100% 保留动作；0% 保持该关节的基准角度。与全身、部位幅度相乘；后续调节关节可能改变手脚落点。");
+    ImGui::TextWrapped(u8"100%% 保留动作；0%% 保持该关节的基准角度。与全身、部位幅度相乘；后续调节关节可能改变手脚落点。");
     ImGui::TextWrapped(u8"XYZ 偏移在动作上叠加固定角度，0° 不偏移，不受动作比例缩放。双击可输入度数。开启左右联动后，各关节的 X/Y/Z 可分别选择同向（角度相同）或镜像（角度取反）。");
     static int group = 0;
     ImGui::Combo(u8"关节分组", &group, u8"躯干与头颈\0肩臂与手腕\0髋膝与脚踝\0左手指\0右手指\0");

@@ -1,7 +1,6 @@
 #pragma once
 namespace eiem_cloth_asset {
 inline bool JsspsiGroupSource(Scene &s){return s.file.sha==JsspsiClothPrefab;}
-inline bool JsspsiGroupComponent(const std::string &name){return name=="MC_jsspsi_Skirt"||JsspsiSleeveName(name.c_str());}
 struct SharedSkinPart {
   std::shared_ptr<eiem_cloth_cache::Profile> profile;
   std::shared_ptr<DenseRecipe> recipe;

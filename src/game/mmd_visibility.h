@@ -40,6 +40,9 @@ struct Ref {
   Ref &operator=(Ref &&r) noexcept {if(this!=&r){Free(handle);handle=r.handle;instance=r.instance;r.handle=0;}return *this;}
   ~Ref(){Free(handle);}
   bool capture(void *object) {
+    Free(handle);
+    handle=0;
+    instance=0;
     if(!UnityObjAlive(object)||!il2cpp_gchandle_new||!il2cpp_gchandle_get_target||!il2cpp_gchandle_free||
         !mmd_api::Value(api.instance,object,instance))return false;
     handle=il2cpp_gchandle_new(object,false);return handle!=0;

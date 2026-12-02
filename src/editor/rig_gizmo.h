@@ -14,8 +14,10 @@
 #include "game/freeze.h"
 #include "editor/selection.h"
 
+#include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <vector>
 
 // 显示开关（主窗口复选框）
 static bool g_showBones = true;
@@ -67,55 +69,6 @@ static void Mat4Compose(const Vec3 &pos, const Quat &q, float m[16]) {
   m[12] = pos.x;        m[13] = pos.y;      m[14] = pos.z;     m[15] = 1;
 }
 
-static void Mat4Decompose(const float m[16], Vec3 &pos, Quat &q) {
-  pos = {m[12], m[13], m[14]};
-  float tr = m[0] + m[5] + m[10];
-  float w, x, y, z;
-  if (tr > 0.0f) {
-    float s = std::sqrt(tr + 1.0f) * 2.0f;
-    w = 0.25f * s;
-    x = (m[6] - m[9]) / s;
-    y = (m[8] - m[2]) / s;
-    z = (m[1] - m[4]) / s;
-  } else if (m[0] > m[5] && m[0] > m[10]) {
-    float s = std::sqrt(1.0f + m[0] - m[5] - m[10]) * 2.0f;
-    w = (m[6] - m[9]) / s;
-    x = 0.25f * s;
-    y = (m[1] + m[4]) / s;
-    z = (m[8] + m[2]) / s;
-  } else if (m[5] > m[10]) {
-    float s = std::sqrt(1.0f + m[5] - m[0] - m[10]) * 2.0f;
-    w = (m[8] - m[2]) / s;
-    x = (m[1] + m[4]) / s;
-    y = 0.25f * s;
-    z = (m[6] + m[9]) / s;
-  } else {
-    float s = std::sqrt(1.0f + m[10] - m[0] - m[5]) * 2.0f;
-    w = (m[1] - m[4]) / s;
-    x = (m[8] + m[2]) / s;
-    y = (m[6] + m[9]) / s;
-    z = 0.25f * s;
-  }
-  q = NormQ(Quat{x, y, z, w});
-}
-
-static void Mat4Mul(const float a[16], const float b[16], float out[16]) {
-  for (int c = 0; c < 4; c++)
-    for (int r = 0; r < 4; r++)
-      out[c * 4 + r] =
-          a[0 * 4 + r] * b[c * 4 + 0] + a[1 * 4 + r] * b[c * 4 + 1] +
-          a[2 * 4 + r] * b[c * 4 + 2] + a[3 * 4 + r] * b[c * 4 + 3];
-}
-
-// ---- row-major 矩阵（ImGuizmo 的 matrix_t 是 row-major，m[0..3]=row0=right 轴）----
-static void Mat4MulRowMajor(const float a[16], const float b[16], float r[16]) {
-  for (int row = 0; row < 4; row++)
-    for (int col = 0; col < 4; col++)
-      r[row * 4 + col] =
-          a[row * 4 + 0] * b[0 * 4 + col] + a[row * 4 + 1] * b[1 * 4 + col] +
-          a[row * 4 + 2] * b[2 * 4 + col] + a[row * 4 + 3] * b[3 * 4 + col];
-}
-
 // 从 row-major 4x4（第 3 行为 position）提取位置与旋转四元数
 static void Mat4DecomposeRowMajor(const float m[16], Vec3 &pos, Quat &q) {
   pos = Vec3{m[12], m[13], m[14]};
@@ -125,56 +78,31 @@ static void Mat4DecomposeRowMajor(const float m[16], Vec3 &pos, Quat &q) {
   float tr = m00 + m11 + m22;
   float w, x, y, z;
   if (tr > 0.0f) {
-    float s = std::sqrt(tr + 1.0f) * 2.0f;
+    float s = std::sqrt((std::max)(1e-12f, tr + 1.0f)) * 2.0f;
     w = 0.25f * s;
     x = (m21 - m12) / s;
     y = (m02 - m20) / s;
     z = (m10 - m01) / s;
   } else if (m00 > m11 && m00 > m22) {
-    float s = std::sqrt(1.0f + m00 - m11 - m22) * 2.0f;
+    float s = std::sqrt((std::max)(1e-12f, 1.0f + m00 - m11 - m22)) * 2.0f;
     w = (m21 - m12) / s;
     x = 0.25f * s;
     y = (m01 + m10) / s;
     z = (m02 + m20) / s;
   } else if (m11 > m22) {
-    float s = std::sqrt(1.0f + m11 - m00 - m22) * 2.0f;
+    float s = std::sqrt((std::max)(1e-12f, 1.0f + m11 - m00 - m22)) * 2.0f;
     w = (m02 - m20) / s;
     x = (m01 + m10) / s;
     y = 0.25f * s;
     z = (m12 + m21) / s;
   } else {
-    float s = std::sqrt(1.0f + m22 - m00 - m11) * 2.0f;
+    float s = std::sqrt((std::max)(1e-12f, 1.0f + m22 - m00 - m11)) * 2.0f;
     w = (m10 - m01) / s;
     x = (m02 + m20) / s;
     y = (m12 + m21) / s;
     z = 0.25f * s;
   }
   q = NormQ(Quat{x, y, z, w});
-}
-
-// 沿父链自根向下组合世界矩阵（local pos/rot 逐级相乘）
-static bool GetBoneWorldMatrix(void *transform, float out[16]) {
-  if (!transform || !g_transform_get_parent)
-    return false;
-  __try {
-    void *chain[32];
-    int n = 0;
-    void *cur = transform;
-    while (cur && n < 32) {
-      chain[n++] = cur;
-      cur = Invoke(g_transform_get_parent, cur);
-    }
-    Mat4Identity(out);
-    for (int i = n - 1; i >= 0; i--) {
-      float m[16], tmp[16];
-      Mat4Compose(GetBoneLocalPos(chain[i]), GetBoneLocalRot(chain[i]), m);
-      Mat4Mul(out, m, tmp);
-      memcpy(out, tmp, sizeof(tmp));
-    }
-    return true;
-  } __except (1) {
-    return false;
-  }
 }
 
 // 从主相机构建 view + projection（列主序）。Unity 矩阵优先，手动回退。
@@ -268,7 +196,7 @@ static bool ProjectToScreen(const float view[16], const float proj[16],
   float cx = proj[0] * vx + proj[4] * vy + proj[8] * vz + proj[12] * vw;
   float cy = proj[1] * vx + proj[5] * vy + proj[9] * vz + proj[13] * vw;
   float cw = proj[3] * vx + proj[7] * vy + proj[11] * vz + proj[15] * vw;
-  if (fabsf(cw) < 1e-6f)
+  if (cw <= 1e-6f)
     return false;
   float nx = cx / cw, ny = cy / cw;
   if (nx < -1.5f || nx > 1.5f || ny < -1.5f || ny > 1.5f)
@@ -285,12 +213,28 @@ static bool g_useCamera = false;
 static float g_fbMinX = 0, g_fbMaxX = 1, g_fbMinY = 0, g_fbMaxY = 1;
 
 static bool ComputeProjection() {
+  static ImGuiContext *s_projCtx = nullptr;
+  static int s_projFrame = -1;
+  static int s_projBonesRev = -1;
+  static bool s_projFullBones = false;
+  static bool s_projOk = false;
+  ImGuiContext *ctx = ImGui::GetCurrentContext();
+  const int frame = ctx ? ImGui::GetFrameCount() : -1;
+  if (ctx && frame > 0 && s_projCtx == ctx && s_projFrame == frame &&
+      s_projBonesRev == s_bonesRev && s_projFullBones == g_fullBones)
+    return s_projOk;
+  s_projCtx = ctx;
+  s_projFrame = frame;
+  s_projBonesRev = s_bonesRev;
+  s_projFullBones = g_fullBones;
   g_useCamera = GetCameraViewProj(g_viewM, g_projM);
   if (g_useCamera)
-    return true;
+    return (s_projOk = true);
   static bool s_fbLogged = false;
   g_fbMinX = g_fbMinY = 1e9f;
   g_fbMaxX = g_fbMaxY = -1e9f;
+  float zSum = 0.0f;
+  int zN = 0;
   auto GrowBounds = [&](void *t) {
     if (!t)
       return;
@@ -299,6 +243,8 @@ static bool ComputeProjection() {
     if (w.x > g_fbMaxX) g_fbMaxX = w.x;
     if (w.y < g_fbMinY) g_fbMinY = w.y;
     if (w.y > g_fbMaxY) g_fbMaxY = w.y;
+    zSum += w.z;
+    zN++;
   };
   if (g_fullBones && !s_allBones.empty())
     for (const auto &b : s_allBones)
@@ -307,32 +253,13 @@ static bool ComputeProjection() {
     for (int i = 0; i < s_humanBoneCount; i++)
       GrowBounds(s_humanBones[i].transform);
   if (g_fbMaxX - g_fbMinX < 1e-4f || g_fbMaxY - g_fbMinY < 1e-4f)
-    return false;
+    return (s_projOk = false);
   // 兜底投影矩阵（正交前视图，与 ProjectBone 的屏幕映射一致）：
   // view = 单位矩阵（相机在原点朝 -Z 看）；proj = 正交 [minX,maxX]x[minY,maxY]
   Mat4Identity(g_viewM);
   // 相机放在角色前方，保证骨点在相机前方（view z < 0），否则 ImGuizmo 不画
-  {
-    float zSum = 0.0f;
-    int zN = 0;
-    if (g_fullBones && !s_allBones.empty()) {
-      for (const auto &b : s_allBones) {
-        if (!b.transform)
-          continue;
-        zSum += GetBoneWorldPos(b.transform).z;
-        zN++;
-      }
-    } else {
-      for (int i = 0; i < s_humanBoneCount; i++) {
-        if (!s_humanBones[i].transform)
-          continue;
-        zSum += GetBoneWorldPos(s_humanBones[i].transform).z;
-        zN++;
-      }
-    }
-    if (zN > 0)
-      g_viewM[14] = -(zSum / zN + 10.0f);
-  }
+  if (zN > 0)
+    g_viewM[14] = -(zSum / zN + 10.0f);
   Mat4Identity(g_projM);
   float l = g_fbMinX, r = g_fbMaxX, b = g_fbMinY, t = g_fbMaxY;
   const float n = -1000.0f, f = 1000.0f;
@@ -346,7 +273,7 @@ static bool ComputeProjection() {
     s_fbLogged = true;
     Log("[RIG] camera unavailable, using ortho front-view fallback");
   }
-  return true;
+  return (s_projOk = true);
 }
 
 static bool ProjectBone(const Vec3 &w, float &sx, float &sy) {
@@ -394,39 +321,49 @@ static void DrawSkeletonOverlay() {
            s_humanBoneCount);
   ImDrawList *dl = ImGui::GetBackgroundDrawList();
   bool useAll = g_fullBones && !s_allBones.empty();
+  struct ProjectedBone {
+    float sx = 0.0f, sy = 0.0f;
+    int humanIdx = -1;
+    bool visible = false;
+  };
+  static std::vector<ProjectedBone> s_proj;
+  s_proj.resize(s_allBones.size());
+  // 每根可见骨每帧只取一次世界坐标并投影，供连线与关节点复用
+  for (size_t i = 0; i < s_allBones.size(); i++) {
+    ProjectedBone &pb = s_proj[i];
+    pb.visible = false;
+    void *t = s_allBones[i].transform;
+    if (!t)
+      continue;
+    int hi = FindTransformIndex(t);
+    pb.humanIdx = hi;
+    if (hi < 0 && (!useAll || IsNoisyBoneName(s_allBones[i].name)))
+      continue;
+    if (ProjectBone(GetBoneWorldPos(t), pb.sx, pb.sy))
+      pb.visible = true;
+  }
   // 父子连线（全骨骼，父关节 → 子关节）
   for (size_t i = 0; i < s_allBones.size(); i++) {
-    if (!s_allBones[i].transform)
-      continue;
-    if (!RigShowBone(s_allBones[i].transform, s_allBones[i].name, useAll))
+    if (!s_proj[i].visible)
       continue;
     int pi = s_allBones[i].parentIdx;
-    if (pi < 0 || pi >= (int)s_allBones.size())
+    if (pi < 0 || pi >= (int)s_allBones.size() || !s_proj[pi].visible)
       continue;
-    if (!RigShowBone(s_allBones[pi].transform, s_allBones[pi].name, useAll))
-      continue;
-    float a[2], b[2];
-    if (!ProjectBone(GetBoneWorldPos(s_allBones[pi].transform), a[0], a[1]))
-      continue;
-    if (!ProjectBone(GetBoneWorldPos(s_allBones[i].transform), b[0], b[1]))
-      continue;
-    dl->AddLine(ImVec2(a[0], a[1]), ImVec2(b[0], b[1]),
+    dl->AddLine(ImVec2(s_proj[pi].sx, s_proj[pi].sy),
+                ImVec2(s_proj[i].sx, s_proj[i].sy),
                 IM_COL32(150, 170, 200, 160), 1.2f);
   }
   // 关节点（黄=选中，蓝=humanoid，青=其它骨骼，红=锁定）
   for (size_t i = 0; i < s_allBones.size(); i++) {
+    const ProjectedBone &pb = s_proj[i];
+    if (!pb.visible)
+      continue;
     void *t = s_allBones[i].transform;
-    if (!t)
-      continue;
-    if (!RigShowBone(t, s_allBones[i].name, useAll))
-      continue;
-    float sx, sy;
-    if (!ProjectBone(GetBoneWorldPos(t), sx, sy))
-      continue;
+    float sx = pb.sx, sy = pb.sy;
     bool sel = (t == g_selectedTransform) ||
                (g_selectedBone >= 0 && g_selectedBone < s_humanBoneCount &&
                 t == s_humanBones[g_selectedBone].transform);
-    int hi = FindTransformIndex(t);
+    int hi = pb.humanIdx;
     ImU32 col;
     if (sel)
       col = IM_COL32(255, 200, 60, 255);
@@ -474,7 +411,7 @@ static void DrawSkeletonOverlay() {
   }
   bool hoverIsSelected = hover >= 0 && g_jointTrans[hover] &&
                          (g_jointTrans[hover] == g_selectedTransform ||
-                          (g_selectedBone >= 0 &&
+                          (g_selectedBone >= 0 && g_selectedBone < s_humanBoneCount &&
                            g_jointTrans[hover] ==
                                s_humanBones[g_selectedBone].transform));
   if (hover >= 0 && !hoverIsSelected)

@@ -4,6 +4,7 @@
 #include <windows.h>
 #include <cstdio>
 #include <cstring>
+#include <vector>
 #include "core/plugin_paths.h"
 
 void Log(const char *fmt, ...);
@@ -16,7 +17,6 @@ static int g_guiToggleVK = 'L';
 static bool g_guiToggleCtrl = false;    // 是否要求按住 Ctrl
 static int g_cleanViewVK = 'H';
 static bool g_cleanViewCtrl = true;
-static int g_screenshotVK = VK_F8;      // 截图
 // 冻结 / 解冻：默认 P
 static int g_freezeVK = 'P';
 static bool g_freezeCtrl = false;
@@ -28,7 +28,7 @@ static const char *k_mmdHotkeyKeys[4] = {"mmd_play_key", "mmd_pause_key", "mmd_s
 static bool g_hotkeyConflict = false;   // 配置里还留着易冲突的 F10~F12 → 面板给提示
 static char g_hotkeyConflictMsg[192] = "";
 static char g_hotkeyRiskyMsg[192] = ""; // 绑成单键（字母/数字…）→ 打字会误触发，提示
-static char g_defaultPoseDir[MAX_PATH] = "";
+static char g_defaultPoseDir[1024] = "";
 // click_through=1：覆盖层常驻显示，用 WS_EX_LAYERED|TRANSPARENT 做真穿透；
 // 按住 Alt 时才取消穿透、由面板吃鼠标。默认 0 = 按住 Alt 才显示覆盖层。
 static bool g_clickThrough = true; // 默认常驻 + 真穿透（实测手感更好）
@@ -40,20 +40,48 @@ static int g_overlayMode = 0;
 // 60 = 默认（够用且流畅）；0 = 不限制；减小它可显著降低对游戏的干扰。
 static int g_overlayFps = 60;
 
+static std::string PoserWideToUtf8(const std::wstring &w) {
+  if (w.empty()) return {};
+  int n = WideCharToMultiByte(CP_UTF8, 0, w.data(), (int)w.size(), nullptr, 0, nullptr, nullptr);
+  if (n <= 0) return {};
+  std::string out((size_t)n, '\0');
+  WideCharToMultiByte(CP_UTF8, 0, w.data(), (int)w.size(), out.data(), n, nullptr, nullptr);
+  return out;
+}
+
+static std::wstring PoserUtf8ToWide(const char *s, size_t len, bool strictUtf8 = false) {
+  if (!s || len == 0) return {};
+  int n = MultiByteToWideChar(CP_UTF8, strictUtf8 ? MB_ERR_INVALID_CHARS : 0, s, (int)len, nullptr, 0);
+  UINT cp = CP_UTF8;
+  DWORD flags = strictUtf8 ? MB_ERR_INVALID_CHARS : 0;
+  if (n <= 0 && !strictUtf8) {
+    cp = CP_ACP;
+    flags = 0;
+    n = MultiByteToWideChar(cp, flags, s, (int)len, nullptr, 0);
+  }
+  if (n <= 0) return {};
+  std::wstring out((size_t)n, L'\0');
+  if (MultiByteToWideChar(cp, flags, s, (int)len, out.data(), n) <= 0) return {};
+  return out;
+}
+
 // Default pose dir: prefer deriving from poser.dll location (...\plugin\poses)
-// so presets work regardless of the game's working directory.
+// so presets work regardless of the game's working directory and Unicode paths.
 // poser_config.txt can override with default_pose_dir=<path>.
 static void ResolveDefaultPoseDir() {
-  HMODULE m = GetModuleHandleA("poser.dll");
-  char p[MAX_PATH] = {};
-  if (m && GetModuleFileNameA(m, p, MAX_PATH)) {
-    char *slash = strrchr(p, '\\');
-    if (slash)
-      *slash = 0;
-    snprintf(g_defaultPoseDir, sizeof(g_defaultPoseDir), "%s\\poses", p);
+  const std::wstring wide = PoserFilePath(L"poses");
+  const std::string utf8 = PoserWideToUtf8(wide);
+  if (!utf8.empty()) {
+    snprintf(g_defaultPoseDir, sizeof(g_defaultPoseDir), "%s", utf8.c_str());
     return;
   }
   snprintf(g_defaultPoseDir, sizeof(g_defaultPoseDir), "plugin\\poses");
+}
+
+static std::wstring DefaultPoseDirectoryW() {
+  if (g_defaultPoseDir[0] == '\0')
+    ResolveDefaultPoseDir();
+  return PoserUtf8ToWide(g_defaultPoseDir, strlen(g_defaultPoseDir), false);
 }
 
 static int ParseVK(const char *s, int fallback) {
@@ -237,12 +265,18 @@ static void HotkeyDisplay(int vk, bool ctrl, char *buf, size_t sz) {
 // 面板里改键后写回 plugin\poser_config.txt：只替换对应那一行，其它行原样保留
 static bool SaveHotkeyConfig(const char *keyName, int vk, bool ctrl) {
   const auto path = PoserFilePath(L"poser_config.txt");
-  static char lines[80][256];
-  int count = 0;
+  if (path.empty())
+    return false;
+  std::vector<std::string> lines;
   FILE *f = _wfopen(path.c_str(), L"r");
   if (f) {
-    while (count < 80 && fgets(lines[count], sizeof(lines[count]), f))
-      count++;
+    char buf[512];
+    while (fgets(buf, sizeof(buf), f)) {
+      if (!lines.empty() && !lines.back().empty() && lines.back().back() != '\n')
+        lines.back() += buf;
+      else
+        lines.emplace_back(buf);
+    }
     fclose(f);
   }
   char vkbuf[32] = {};
@@ -250,30 +284,41 @@ static bool SaveHotkeyConfig(const char *keyName, int vk, bool ctrl) {
   char newLine[160] = {};
   snprintf(newLine, sizeof(newLine), "%s=%s%s\n", keyName, ctrl ? "CTRL+" : "",
            vn);
+  const size_t keyLen = strlen(keyName);
   bool replaced = false;
-  for (int i = 0; i < count; i++) {
-    char *eq = strchr(lines[i], '=');
-    if (!eq)
+  for (size_t i = 0; i < lines.size(); i++) {
+    size_t start = 0;
+    if (i == 0 && lines[i].size() >= 3 &&
+        (unsigned char)lines[i][0] == 0xEF &&
+        (unsigned char)lines[i][1] == 0xBB &&
+        (unsigned char)lines[i][2] == 0xBF)
+      start = 3;
+    size_t eq = lines[i].find('=', start);
+    if (eq == std::string::npos)
       continue;
-    size_t klen = (size_t)(eq - lines[i]);
+    size_t klen = eq - start;
     while (klen > 0 &&
-           (lines[i][klen - 1] == ' ' || lines[i][klen - 1] == '\t'))
+           (lines[i][start + klen - 1] == ' ' || lines[i][start + klen - 1] == '\t'))
       klen--; // 键名后面的空格不算
-    if (klen == strlen(keyName) && strncmp(lines[i], keyName, klen) == 0) {
-      snprintf(lines[i], sizeof(lines[i]), "%s", newLine);
+    if (klen == keyLen && lines[i].compare(start, klen, keyName) == 0) {
+      lines[i] = (start ? std::string("\xEF\xBB\xBF") : std::string()) + newLine;
       replaced = true;
       break;
     }
   }
-  if (!replaced && count < 80)
-    snprintf(lines[count++], sizeof(lines[0]), "%s", newLine);
+  if (!replaced) {
+    if (!lines.empty() && !lines.back().empty() && lines.back().back() != '\n')
+      lines.back().push_back('\n');
+    lines.emplace_back(newLine);
+  }
   FILE *o = _wfopen(path.c_str(), L"wb");
   if (!o)
     return false;
-  for (int i = 0; i < count; i++)
-    fwrite(lines[i], 1, strlen(lines[i]), o);
-  fclose(o);
-  return true;
+  bool ok = true;
+  for (const auto &l : lines)
+    if (fwrite(l.data(), 1, l.size(), o) != l.size()) ok = false;
+  if (fclose(o) != 0) ok = false;
+  return ok;
 }
 
 // 往配置末尾追加一行（迁移标记用）
@@ -293,46 +338,53 @@ static void AppendConfigLine(const char *line) {
 // （用户要是把键改回 F12，标记在，插件就不会再动它）。
 static void MigrateLegacyHotkeys() {
   const auto path = PoserFilePath(L"poser_config.txt");
-  static char lines[80][256];
-  int count = 0;
   FILE *f = _wfopen(path.c_str(), L"r");
   if (!f)
     return;
-  while (count < 80 && fgets(lines[count], sizeof(lines[count]), f))
-    count++;
+  std::vector<std::string> lines;
+  char buf[512];
+  while (fgets(buf, sizeof(buf), f)) {
+    if (!lines.empty() && !lines.back().empty() && lines.back().back() != '\n')
+      lines.back() += buf;
+    else
+      lines.emplace_back(buf);
+  }
   fclose(f);
   bool hasMarker = false, legacyToggle = false, legacyFreeze = false;
-  for (int i = 0; i < count; i++) {
-    if (strstr(lines[i], "hotkey-migrated")) {
+  for (size_t i = 0; i < lines.size(); i++) {
+    if (lines[i].find("hotkey-migrated") != std::string::npos) {
       hasMarker = true;
       continue;
     }
-    char *eq = strchr(lines[i], '=');
-    if (!eq)
+    size_t start = 0;
+    if (i == 0 && lines[i].size() >= 3 &&
+        (unsigned char)lines[i][0] == 0xEF &&
+        (unsigned char)lines[i][1] == 0xBB &&
+        (unsigned char)lines[i][2] == 0xBF)
+      start = 3;
+    size_t eq = lines[i].find('=', start);
+    if (eq == std::string::npos)
       continue;
-    size_t klen = (size_t)(eq - lines[i]);
+    size_t klen = eq - start;
     while (klen > 0 &&
-           (lines[i][klen - 1] == ' ' || lines[i][klen - 1] == '\t'))
+           (lines[i][start + klen - 1] == ' ' || lines[i][start + klen - 1] == '\t'))
       klen--;
-    char val[64] = {};
-    snprintf(val, sizeof(val), "%s", eq + 1);
-    for (char *p = val; *p; p++) {
-      if (*p == '\r' || *p == '\n') {
-        *p = 0;
-        break;
-      }
-    }
-    while (val[0] == ' ')
-      memmove(val, val + 1, strlen(val));
+    std::string val = lines[i].substr(eq + 1);
+    size_t nl = val.find_first_of("\r\n");
+    if (nl != std::string::npos)
+      val.resize(nl);
+    size_t first = val.find_first_not_of(' ');
+    if (first == std::string::npos) val.clear();
+    else if (first > 0) val.erase(0, first);
     int vk = 0;
     bool ctrl = false;
     if (klen == strlen("gui_toggle_key") &&
-        strncmp(lines[i], "gui_toggle_key", klen) == 0) {
-      ParseHotkey(val, &vk, &ctrl, VK_F12, false);
+        lines[i].compare(start, klen, "gui_toggle_key") == 0) {
+      ParseHotkey(val.c_str(), &vk, &ctrl, VK_F12, false);
       legacyToggle = (!ctrl && vk == VK_F12);
     } else if (klen == strlen("freeze_key") &&
-               strncmp(lines[i], "freeze_key", klen) == 0) {
-      ParseHotkey(val, &vk, &ctrl, VK_F11, false);
+               lines[i].compare(start, klen, "freeze_key") == 0) {
+      ParseHotkey(val.c_str(), &vk, &ctrl, VK_F11, false);
       legacyFreeze = (!ctrl && vk == VK_F11);
     }
   }
@@ -363,8 +415,9 @@ static bool LoadPoserConfig() {
   char line[512];
   while (fgets(line, sizeof(line), f)) {
     StripBom(line);
-    char *e = line + strlen(line) - 1;
-    while (e > line && (*e == '\n' || *e == '\r' || *e == ' ')) *e-- = 0;
+    size_t len = strlen(line);
+    while (len > 0 && (line[len - 1] == '\n' || line[len - 1] == '\r' || line[len - 1] == ' '))
+      line[--len] = 0;
     char *eq = strchr(line, '=');
     if (!eq) continue;
     *eq = 0;
@@ -376,7 +429,6 @@ static bool LoadPoserConfig() {
 
     if (strcmp(key, "gui_toggle_key") == 0)
       ParseHotkey(val, &g_guiToggleVK, &g_guiToggleCtrl, 'L', false);
-    else if (strcmp(key, "screenshot_key") == 0)  g_screenshotVK = ParseVK(val, VK_F8);
     else if (strcmp(key, "freeze_key") == 0)
       ParseHotkey(val, &g_freezeVK, &g_freezeCtrl, 'P', false);
     else if (strcmp(key, "clean_view_key") == 0)
@@ -395,22 +447,25 @@ static bool LoadPoserConfig() {
     else if (strcmp(key, "default_pose_dir") == 0) {
       if (val[0] == '\0') {
         ResolveDefaultPoseDir();
-      } else if (val[1] == ':' ||
-                 (val[0] == '\\' && val[1] == '\\')) {
+      } else if ((val[0] && val[1] == ':') ||
+                 (val[0] == '\\' && val[1] == '\\') ||
+                 (val[0] == '/' && val[1] == '/')) {
         snprintf(g_defaultPoseDir, sizeof(g_defaultPoseDir), "%s", val);
       } else {
-        // 相对路径按游戏根目录（poser.dll 的上一级）解析，不依赖工作目录
-        HMODULE m = GetModuleHandleA("poser.dll");
-        char base[MAX_PATH] = {};
-        if (m && GetModuleFileNameA(m, base, MAX_PATH)) {
-          char *s = strrchr(base, '\\');
-          if (s)
-            *s = 0; // ...\plugin
-          s = strrchr(base, '\\');
-          if (s)
-            *s = 0; // game root
-          snprintf(g_defaultPoseDir, sizeof(g_defaultPoseDir), "%s\\%s", base,
-                   val);
+        // 相对路径按游戏根目录（poser.dll 的上一级）解析，不依赖工作目录且支持 Unicode 路径
+        HMODULE m = GetModuleHandleW(L"poser.dll");
+        std::wstring gameRoot;
+        if (m) {
+          std::wstring pluginDir = ModuleDirectory(m);
+          auto slash = pluginDir.find_last_of(L"\\/");
+          gameRoot = (slash == std::wstring::npos) ? pluginDir : pluginDir.substr(0, slash);
+        } else {
+          gameRoot = ModuleDirectory(nullptr);
+        }
+        const std::string rootUtf8 = PoserWideToUtf8(gameRoot);
+        if (!rootUtf8.empty()) {
+          snprintf(g_defaultPoseDir, sizeof(g_defaultPoseDir), "%s\\%s",
+                   rootUtf8.c_str(), val);
         } else {
           snprintf(g_defaultPoseDir, sizeof(g_defaultPoseDir), "%s", val);
         }

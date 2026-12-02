@@ -120,16 +120,28 @@ inline Output Step(State &s,const Input &in) {
   return out;
 }
 inline void Rebuild(const RetargetProfile &p,SampledPose &out) {
-  for(size_t i=0;i<p.bones.size();++i) {
-    const auto &b=p.bones[i];auto local=TRS(b.localPos,out.localRot[i],b.localScale);
-    out.worldMatrix[i]=b.parent<0?local:out.worldMatrix[b.parent]*local;
-    out.worldPos[i]=out.worldMatrix[i].position();
-    out.worldRot[i]=b.parent<0?out.localRot[i]:NormQ(out.worldRot[b.parent]*out.localRot[i]);
-  }
+  RebuildPoseWorld(p,out);
+}
+inline void RebuildFrom(const RetargetProfile &p,SampledPose &out,int root) {
+  RebuildPoseWorldFrom(p,out,root);
 }
 inline void SetWorld(const RetargetProfile &p,SampledPose &out,int i,Quat q) {
-  int parent=p.bones[i].parent;
-  out.localRot[i]=NormQ((parent<0?Quat{}:Conj(out.worldRot[parent]))*q);out.write[i]=true;Rebuild(p,out);
+  const size_t n=p.bones.size();
+  if(i<0||size_t(i)>=n||out.localRot.size()<n||out.worldRot.size()<n||out.write.size()<n)return;
+  if(!TargetHierarchyTopological(p)) {
+    std::vector<size_t> order;
+    std::vector<int> safeParent;
+    BuildTargetBoneOrder(p,order,safeParent);
+    const int parent=safeParent[size_t(i)];
+    out.localRot[i]=NormQ((parent>=0?Conj(out.worldRot[parent]):Quat{})*q);
+    out.write[i]=true;
+    RebuildPoseWorldImpl(p,out,i,false,&order,&safeParent);
+    return;
+  }
+  const int parent=p.bones[i].parent;
+  out.localRot[i]=NormQ((parent>=0?Conj(out.worldRot[parent]):Quat{})*q);
+  out.write[i]=true;
+  RebuildPoseWorldImpl(p,out,i,true);
 }
 inline bool SolveFeet(const RetargetProfile &p,SampledPose &out,const Matrix &model,const Output &targets) {
   Matrix inverse;if(!Inverse(model,inverse)||out.localRot.size()!=p.bones.size())return false;

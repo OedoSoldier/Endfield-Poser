@@ -135,7 +135,10 @@ static ClothTurnState::ShapeEntry *ClothTurnShape(const ClothRef &ref,cloth_turn
   entry.enhanced=bool(enhanced);entry.command=command;entry.team=team;++s.shapeRevisions;
   entry.part=part;ClothTurnAttachment(entry,source,enhanced);
   auto pose=cloth_turn::Mailbox::select(s.mailbox.frames[s.mailbox.count-1],part).pose;
-  if(entry.attachment.count&&!ClothTurnMountPose(entry,pose))entry.attachment={};
+  if(entry.attachment.count&&!ClothTurnMountPose(entry,pose)) {
+    for(auto &mount:entry.mounts)ClothFree(mount);
+    entry.attachment={};
+  }
   auto add=[&](const ClothRef &bone) {
     auto t=ClothTarget(bone);Vector3 p{};
     if(t&&ClothValue(g_transform_get_position,t,p))entry.shape.add({p.x,p.y,p.z},pose);

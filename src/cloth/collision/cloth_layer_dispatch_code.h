@@ -24,8 +24,8 @@ static bool ClothLayerCalls(unsigned char *code,size_t bytes,const void *target)
   }
   return matches==1;
 }
-static bool ClothLayerBurstLocate(HMODULE module,unsigned char *(&found)[8]) {
-  std::fill(std::begin(found),std::end(found),nullptr);
+static bool ClothLayerExceptionTable(HMODULE module,const RUNTIME_FUNCTION *&entries,size_t &entryCount,size_t &imageSize) {
+  entries=nullptr;entryCount=0;imageSize=0;
   auto base=(unsigned char*)module;
   if(!ClothLayerSpan(module,base,sizeof(IMAGE_DOS_HEADER)))return false;
   auto dos=(const IMAGE_DOS_HEADER*)base;
@@ -39,8 +39,17 @@ static bool ClothLayerBurstLocate(HMODULE module,unsigned char *(&found)[8]) {
   if(size<4096 || size>64*1024*1024 || !dir.VirtualAddress || dir.VirtualAddress>=size ||
       dir.Size>size-dir.VirtualAddress || dir.Size<sizeof(RUNTIME_FUNCTION) || dir.Size%sizeof(RUNTIME_FUNCTION) ||
       dir.Size/sizeof(RUNTIME_FUNCTION)>65536 || !ClothLayerSpan(module,base+dir.VirtualAddress,dir.Size))return false;
-  auto entries=(const RUNTIME_FUNCTION*)(base+dir.VirtualAddress);
-  for(unsigned pass=0;pass<2;++pass)for(size_t n=0;n<dir.Size/sizeof(RUNTIME_FUNCTION);++n) {
+  entries=(const RUNTIME_FUNCTION*)(base+dir.VirtualAddress);
+  entryCount=dir.Size/sizeof(RUNTIME_FUNCTION);
+  imageSize=size;
+  return true;
+}
+static bool ClothLayerBurstLocate(HMODULE module,unsigned char *(&found)[8]) {
+  std::fill(std::begin(found),std::end(found),nullptr);
+  const RUNTIME_FUNCTION *entries=nullptr;size_t entryCount=0,size=0;
+  if(!ClothLayerExceptionTable(module,entries,entryCount,size))return false;
+  auto base=(unsigned char*)module;
+  for(unsigned pass=0;pass<2;++pass)for(size_t n=0;n<entryCount;++n) {
     const auto &e=entries[n];
     if(e.BeginAddress>=e.EndAddress || e.EndAddress>size)return false;
     for(unsigned k=pass*4;k<pass*4+4;++k) {

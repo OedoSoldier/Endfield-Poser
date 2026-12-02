@@ -526,7 +526,7 @@ static void CollisionPublishUi() {
   }
   for(int n=0;n<ui.boneCount;++n) {
     const auto &s=s_clothBoneSlots[n];
-    ui.boneRestoring|=(s.pending||s.lease) && (s.stopRequested||s.tx.cancelled||s.local.cleanup||s.supportCleanup);
+    ui.boneRestoring|=(s.pending||s.lease) && (s.stopRequested||s.tx.cancelled||s.local.cleanup||s.supportCleanup||s.calfCleanup);
     ui.boneKinds[n]=ClothBoneSourceKind(s.profile);const int applied=ClothBoneAppliedKind(s,s_cloth.owner);ui.boneApplied[n]=applied!=0;
     if(applied==1)++ui.authoredApplied;else if(applied==2)++ui.autoConnectionsApplied;else if(applied==3)++ui.autoSkinApplied;else if(applied==4)++ui.autoPartialApplied;
     strncpy_s(ui.boneNames[n],s.profile?s.profile->component:"pending",_TRUNCATE);

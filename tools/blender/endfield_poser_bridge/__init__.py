@@ -132,6 +132,8 @@ def suspend_connection(reason, retry=True):
         _recovering = _connecting = True
         _connect_scene_uid = scene.session_uid
         _connect_retry = time.monotonic()+2
+    elif (target := scene or getattr(bpy.context, 'scene', None)) is not None:
+        target.epb_live = False
     _connection_status = '游戏连接中断 · 编辑内容保留'
     _status = ('等待游戏恢复后重连；可继续离线编辑' if _recovering else '请检查后重新连接：'+reason)
 

@@ -1,7 +1,9 @@
 // vulkan-1.dll 代理加载器（转发到 C:\Windows\System32\vulkan-1.dll）。
 // 摘自 EIEM 项目 (https://github.com/Sasye/EIEM) src/proxy_vulkan_full.cpp，AGPL-3.0。
 // 与 proxy_d3dcompiler.cpp 同机制：DllMain → 枚举加载 plugin\*.dll → applepie_manager.dll。
+#ifndef _CRT_SECURE_NO_WARNINGS
 #define _CRT_SECURE_NO_WARNINGS
+#endif
 #include <stdio.h>
 #include <windows.h>
 

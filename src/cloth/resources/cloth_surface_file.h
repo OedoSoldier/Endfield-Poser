@@ -35,27 +35,46 @@ struct SurfaceInputFile {
       if (_snwprintf_s(path,_TRUNCATE,L"%seiem-cloth-%lu-%llu-%u.bundle",temp,GetCurrentProcessId(),GetTickCount64(),++serial)<0) {
         path[0]=0; return false;
       }
-      file=CreateFileW(path,GENERIC_READ|GENERIC_WRITE,FILE_SHARE_READ,nullptr,CREATE_NEW,FILE_ATTRIBUTE_TEMPORARY,nullptr);
+      file=CreateFileW(path,GENERIC_READ|GENERIC_WRITE|DELETE,FILE_SHARE_READ,nullptr,CREATE_NEW,FILE_ATTRIBUTE_TEMPORARY,nullptr);
       if (file != INVALID_HANDLE_VALUE) break;
       path[0]=0;
       if (GetLastError()!=ERROR_FILE_EXISTS && GetLastError()!=ERROR_ALREADY_EXISTS) return false;
     }
     if (file==INVALID_HANDLE_VALUE) return false;
     hold=file;
-    if (!GetFileInformationByHandle(file,&identity)) return false;
+    bool hasIdentity=false;
+    auto fail=[&]() {
+      if (hasIdentity) {
+        Remove();
+      } else {
+        if (hold != INVALID_HANDLE_VALUE) {
+          FILE_DISPOSITION_INFO disposition{TRUE};
+          const bool marked=SetFileInformationByHandle(hold,FileDispositionInfo,&disposition,sizeof(disposition))!=FALSE;
+          CloseHandle(hold); hold=INVALID_HANDLE_VALUE;
+          if (!marked && path[0]) DeleteFileW(path);
+        }
+        path[0]=0;
+      }
+      identity={};
+      return false;
+    };
+    if (!GetFileInformationByHandle(file,&identity)) return fail();
+    hasIdentity=true;
     DWORD written=0,read=0; LARGE_INTEGER zero{};
     std::vector<unsigned char> verify(length);
     if (!WriteFile(file,bytes,length,&written,nullptr) || written!=length || !FlushFileBuffers(file) ||
         !SetFilePointerEx(file,zero,nullptr,FILE_BEGIN) || !ReadFile(file,verify.data(),length,&read,nullptr) ||
-        read!=length || memcmp(bytes,verify.data(),length)) return false;
+        read!=length || memcmp(bytes,verify.data(),length)) return fail();
     CloseHandle(hold); hold=INVALID_HANDLE_VALUE;
     file=CreateFileW(path,GENERIC_READ,FILE_SHARE_READ,nullptr,OPEN_EXISTING,FILE_FLAG_OPEN_REPARSE_POINT,nullptr);
-    if (file==INVALID_HANDLE_VALUE) return false;
+    if (file==INVALID_HANDLE_VALUE) return fail();
     hold=file; BY_HANDLE_FILE_INFORMATION current{};
-    return GetFileInformationByHandle(file,&current) &&
+    const bool verified = GetFileInformationByHandle(file,&current) &&
         !(current.dwFileAttributes & (FILE_ATTRIBUTE_DIRECTORY|FILE_ATTRIBUTE_REPARSE_POINT)) &&
         current.dwVolumeSerialNumber==identity.dwVolumeSerialNumber && current.nFileIndexHigh==identity.nFileIndexHigh &&
         current.nFileIndexLow==identity.nFileIndexLow && !current.nFileSizeHigh && current.nFileSizeLow==length &&
         ReadFile(file,verify.data(),length,&read,nullptr) && read==length && !memcmp(bytes,verify.data(),length);
+    if (!verified) return fail();
+    return true;
   }
 };

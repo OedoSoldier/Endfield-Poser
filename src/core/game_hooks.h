@@ -137,22 +137,16 @@ static void *g_gameObject_GetComponents = nullptr; // GameObject.GetComponents(T
 static void *g_cameraClass = nullptr;     // UnityEngine.Camera（get_main 用）
 static void *g_camera_get_main = nullptr; // Camera.get_main（gizmo 取视锥）
 static void *g_camera_get_fieldOfView = nullptr;
-static void *g_camera_set_fieldOfView = nullptr; // Camera.set_fieldOfView（FOV 滑条）
 static void *g_camera_get_worldToCameraMatrix = nullptr; // Camera.get_worldToCameraMatrix
 static void *g_camera_get_projectionMatrix = nullptr;    // Camera.get_projectionMatrix
 static void *g_skinnedMeshRendererClass = nullptr; // UnityEngine.SkinnedMeshRenderer
 static void *g_smr_get_sharedMesh = nullptr;        // get_sharedMesh
-static void *g_smr_get_bones = nullptr;
-static void *g_mesh_get_bindposes = nullptr;
 static void *g_transform_get_localToWorldMatrix = nullptr;
 static void *g_smr_GetBlendShapeWeight = nullptr;   // GetBlendShapeWeight(int)
 static void *g_smr_SetBlendShapeWeight = nullptr;   // SetBlendShapeWeight(int,float)
 static void *g_mesh_get_blendShapeCount = nullptr;  // Mesh.get_blendShapeCount
 static void *g_mesh_GetBlendShapeName = nullptr;    // Mesh.GetBlendShapeName(int)
-static void *g_cursor_set_lockState = nullptr;      // Cursor.set_lockState(enum)
-static void *g_cursor_set_visible = nullptr;        // Cursor.set_visible(bool)
 static void *g_cursor_get_lockState = nullptr;      // Cursor.get_lockState
-static void *g_cursor_get_visible = nullptr;        // Cursor.get_visible
 
 // 动态解析的字段偏移（-1 = 未解析，读时走 SafeOff 回退）
 static int OFF_pcEntity = -1;            // PlayerController -> Entity
@@ -235,7 +229,6 @@ static void ResolveGameApi() {
       g_cameraClass = camClass;
       g_camera_get_main = FindMethod(camClass, "get_main", 0);
       g_camera_get_fieldOfView = FindMethod(camClass, "get_fieldOfView", 0);
-      g_camera_set_fieldOfView = FindMethod(camClass, "set_fieldOfView", 1);
       g_camera_get_worldToCameraMatrix =
           FindMethod(camClass, "get_worldToCameraMatrix", 0);
       g_camera_get_projectionMatrix =
@@ -248,7 +241,6 @@ static void ResolveGameApi() {
     // Task 4.1：面部/身体 BlendShape 读写
     void *smrClass = FindClass("UnityEngine", "SkinnedMeshRenderer", asms, ac);
     if (smrClass) {
-      g_smr_get_bones = FindMethod(smrClass, "get_bones", 0);
       g_skinnedMeshRendererClass = smrClass;
       g_smr_get_sharedMesh = FindMethod(smrClass, "get_sharedMesh", 0);
       g_smr_GetBlendShapeWeight =
@@ -258,7 +250,6 @@ static void ResolveGameApi() {
     }
     void *meshClass = FindClass("UnityEngine", "Mesh", asms, ac);
     if (meshClass) {
-      g_mesh_get_bindposes = FindMethod(meshClass, "get_bindposes", 0);
       g_mesh_get_blendShapeCount = FindMethod(meshClass, "get_blendShapeCount", 0);
       g_mesh_GetBlendShapeName = FindMethod(meshClass, "GetBlendShapeName", 1);
     }
@@ -266,13 +257,8 @@ static void ResolveGameApi() {
     // 面板显示时解锁鼠标（Unity Cursor.lockState=None + visible=true）
     void *cursorClass = FindClass("UnityEngine", "Cursor", asms, ac);
     if (cursorClass) {
-      g_cursor_set_lockState = FindMethod(cursorClass, "set_lockState", 1);
-      g_cursor_set_visible = FindMethod(cursorClass, "set_visible", 1);
       g_cursor_get_lockState = FindMethod(cursorClass, "get_lockState", 0);
-      g_cursor_get_visible = FindMethod(cursorClass, "get_visible", 0);
-      Log("[POSER] Cursor: set_lock=%p set_vis=%p get_lock=%p get_vis=%p",
-          g_cursor_set_lockState, g_cursor_set_visible, g_cursor_get_lockState,
-          g_cursor_get_visible);
+      Log("[POSER] Cursor: get_lock=%p", g_cursor_get_lockState);
     }
 
     Log("[POSER] Game API resolved: GetBoneTransform=%p set_enabled=%p "
@@ -411,7 +397,8 @@ static bool SetCharacterEntity(void *entity) {
 // 插件加载时游戏可能已就绪：直接从 PlayerController 捞一次当前角色
 // 在层级里找指定名字的静态字段（返回 FieldInfo*，非偏移）
 static void *FindStaticFieldInfo(void *klass, const char *name) {
-  if (!klass || !il2cpp_class_get_parent)
+  if (!klass || !il2cpp_class_get_fields || !il2cpp_field_get_name ||
+      !il2cpp_field_get_flags)
     return nullptr;
   void *cur = klass;
   int depth = 0;
@@ -425,7 +412,7 @@ static void *FindStaticFieldInfo(void *klass, const char *name) {
       if (flags & 0x10) // FIELD_ATTRIBUTE_STATIC
         return f;
     }
-    cur = il2cpp_class_get_parent(cur);
+    cur = il2cpp_class_get_parent ? il2cpp_class_get_parent(cur) : nullptr;
     depth++;
   }
   return nullptr;
@@ -438,27 +425,47 @@ static void *FindPlayerControllerInstance() {
   if (!g_pcClass)
     return nullptr;
   __try {
-    const char *names[] = {"instance", "m_instance", "_instance", "s_Instance",
-                          "<Instance>k__BackingField", "<instance>k__BackingField"};
-    for (int i = 0; i < 6; i++) {
-      void *fi = FindStaticFieldInfo(g_pcClass, names[i]);
-      if (!fi)
-        continue;
-      void *obj = nullptr;
-      il2cpp_field_static_get_value(fi, &obj);
-      if (obj) {
-        return obj;
+    static void *s_cachedClass = nullptr;
+    static t_il2cpp_class_get_fields s_cachedGetFields = nullptr;
+    static t_il2cpp_field_get_name s_cachedFieldName = nullptr;
+    static t_il2cpp_class_get_parent s_cachedGetParent = nullptr;
+    static t_il2cpp_class_get_methods s_cachedGetMethods = nullptr;
+    static void *s_cachedFields[6] = {};
+    static void *s_cachedMethod = nullptr;
+    if (s_cachedClass != g_pcClass ||
+        s_cachedGetFields != il2cpp_class_get_fields ||
+        s_cachedFieldName != il2cpp_field_get_name ||
+        s_cachedGetParent != il2cpp_class_get_parent ||
+        s_cachedGetMethods != il2cpp_class_get_methods) {
+      const char *names[] = {"instance", "m_instance", "_instance", "s_Instance",
+                             "<Instance>k__BackingField", "<instance>k__BackingField"};
+      for (int i = 0; i < 6; i++)
+        s_cachedFields[i] = FindStaticFieldInfo(g_pcClass, names[i]);
+      void *m = FindMethodInHierarchy(g_pcClass, "get_Instance", 0);
+      if (!m)
+        m = FindMethodInHierarchy(g_pcClass, "get_instance", 0);
+      s_cachedMethod = m;
+      s_cachedClass = g_pcClass;
+      s_cachedGetFields = il2cpp_class_get_fields;
+      s_cachedFieldName = il2cpp_field_get_name;
+      s_cachedGetParent = il2cpp_class_get_parent;
+      s_cachedGetMethods = il2cpp_class_get_methods;
+    }
+    if (il2cpp_field_static_get_value) {
+      for (int i = 0; i < 6; i++) {
+        if (!s_cachedFields[i])
+          continue;
+        void *obj = nullptr;
+        il2cpp_field_static_get_value(s_cachedFields[i], &obj);
+        if (obj)
+          return obj;
       }
     }
-    void *m = FindMethodInHierarchy(g_pcClass, "get_Instance", 0);
-    if (!m)
-      m = FindMethodInHierarchy(g_pcClass, "get_instance", 0);
-    if (m) {
+    if (s_cachedMethod && il2cpp_runtime_invoke) {
       void *exc = nullptr;
-      void *obj = il2cpp_runtime_invoke(m, nullptr, nullptr, &exc);
-      if (obj && !exc) {
+      void *obj = il2cpp_runtime_invoke(s_cachedMethod, nullptr, nullptr, &exc);
+      if (obj && !exc)
         return obj;
-      }
     }
   } __except (1) {
   }
@@ -564,7 +571,7 @@ static void InstallSetMainCharacterHook() {
     if (OFF_pcEntity >= 0)
       Log("[POSER] PlayerController.%s=0x%X", matched, OFF_pcEntity);
     else
-      Log("[WARN] PlayerController entity field unresolved, fallback 0x70");
+      Log("[WARN] PlayerController entity field unresolved");
 
     void *setMainChar = FindMethod(pcClass, "SetMainCharacter", 2);
     if (!SetMainCharacterSignature(setMainChar)) {
@@ -779,17 +786,7 @@ static Quat GetBoneWorldRot(void *t) {
   return q;
 }
 
-// ---- 世界空间写（自由相机/IK 目标移动用）----
-static void SetBoneWorldPos(void *t, Vec3 p) {
-  if (CharacterSwitchInProgress() || !UnityObjAlive(t) || !g_transform_set_position)
-    return;
-  __try {
-    void *params[] = {&p};
-    Invoke(g_transform_set_position, t, params);
-  } __except (1) {
-  }
-}
-
+// ---- 世界空间写（IK 目标旋转用）----
 static void SetBoneWorldRot(void *t, Quat q) {
   if (CharacterSwitchInProgress() || !UnityObjAlive(t) || !g_transform_set_rotation)
     return;

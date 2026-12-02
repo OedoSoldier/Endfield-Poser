@@ -42,7 +42,10 @@ inline bool Save() {
     nlohmann::json j={{"version",1},{"models",nlohmann::json::object()}};
     for(const auto &entry:profiles)j["models"][entry.first]=blush::Write(entry.second);
     {std::ofstream f(temp,std::ios::binary|std::ios::trunc);f<<j.dump(2);f.flush();if(!f)throw std::runtime_error("Blush write failed");}
-    if(!MoveFileExW(temp.c_str(),path.c_str(),MOVEFILE_REPLACE_EXISTING|MOVEFILE_WRITE_THROUGH))throw std::runtime_error("Blush replace failed");
+    if(!MoveFileExW(temp.c_str(),path.c_str(),MOVEFILE_REPLACE_EXISTING|MOVEFILE_WRITE_THROUGH)) {
+      DeleteFileW(temp.c_str());
+      throw std::runtime_error("Blush replace failed");
+    }
     profileError.clear();return true;
   }catch(const std::exception &e){profileError=u8"脸红设置未保存，请重试";Log("[BLUSH] %s",e.what());return false;}
 }
@@ -233,13 +236,14 @@ inline bool Scan(Actor &a,void *root,double now) {
 }
 inline bool Apply(Actor &a,void *root,float weight,int style,double now) {
   bool ok=true;
+  std::vector<void*> materials;
   for(auto it=a.slots.begin();it!=a.slots.end();) {
     auto &s=**it;void *renderer=nullptr;auto life=s.renderer.inspect(renderer);
     if(life==mmd_visibility::Life::Unavailable){ok=false;++it;continue;}
     int scope=life==mmd_visibility::Life::Alive?mmd_visibility::Scope(renderer,root):0;
     if(scope<0){ok=false;++it;continue;}
     if(life==mmd_visibility::Life::Dead||!scope){it=a.slots.erase(it);continue;}
-    std::vector<void*> materials;
+    materials.clear();
     if(!Materials(renderer,materials)){ok=false;++it;continue;}
     void *material=nullptr;auto materialLife=s.material.inspect(material);
     if(materialLife==mmd_visibility::Life::Unavailable){ok=false;++it;continue;}

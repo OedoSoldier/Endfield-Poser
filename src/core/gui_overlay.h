@@ -94,11 +94,11 @@ static int g_inputRouteLogged = -1;    // 路由日志去重
 // （分层窗口会被系统在命中测试里整体跳过，跨进程也有效——HTTRANSPARENT 只能同线程）。
 // 这个标志和 DComp 合成可能冲突（窗口可能不再显示），所以做成可选开关。
 static bool g_layeredOverlay = false; // 当前是否使用分层窗口路径（见下方"分层窗口覆盖层"一节）
+static int g_overlayCtState = -1;
 static void SetOverlayClickThrough(bool on) {
-  static int s_ctState = -1;
-  if (!g_guiHwnd || (int)on == s_ctState)
+  if (!g_guiHwnd || (int)on == g_overlayCtState)
     return;
-  s_ctState = (int)on;
+  g_overlayCtState = (int)on;
   LONG ex = GetWindowLongW(g_guiHwnd, GWL_EXSTYLE);
   LONG nw = on ? (ex | WS_EX_LAYERED | WS_EX_TRANSPARENT)
                : (ex & ~(WS_EX_LAYERED | WS_EX_TRANSPARENT));
@@ -134,29 +134,29 @@ static volatile LONG g_hotkeyCaptureCtrl = 0;
 static DWORD WINAPI HotkeyPollThread(LPVOID) {
   poser::HotkeyEdge toggleEdge,freezeEdge,cleanEdge,escapeEdge,mmdEdges[4];
   bool prevLBtn = false;
-  static bool prevAll[256] = {};
+  bool prevAll[256] = {};
+  DWORD lDownTick = 0;
+  POINT lDownPos = {};
   int lastCapture = 0;
-  while (g_hotkeyPollRun) {
+  while (InterlockedCompareExchange(&g_hotkeyPollRun, 0, 0)) {
     // 左键短按检测：按下→300ms 内松开且位移 < 6px 才算"点击"（拖拽不算，
     // 免得转镜头/拖旋转盘被当成点空白）。
     {
       bool lbtn = (GetAsyncKeyState(VK_LBUTTON) & 0x8000) != 0;
-      static DWORD s_lDownTick = 0;
-      static POINT s_lDownPos = {};
       if (lbtn && !prevLBtn) {
-        s_lDownTick = GetTickCount();
-        GetCursorPos(&s_lDownPos);
+        lDownTick = GetTickCount();
+        GetCursorPos(&lDownPos);
       } else if (!lbtn && prevLBtn) {
         POINT p = {};
         GetCursorPos(&p);
-        DWORD dt = GetTickCount() - s_lDownTick;
-        int dx = p.x - s_lDownPos.x, dy = p.y - s_lDownPos.y;
+        DWORD dt = GetTickCount() - lDownTick;
+        int dx = p.x - lDownPos.x, dy = p.y - lDownPos.y;
         if (dt <= 300 && (dx * dx + dy * dy) <= 36)
           InterlockedIncrement(&g_leftClickReq);
       }
       prevLBtn = lbtn;
     }
-    int cap = (int)g_hotkeyCaptureReq;
+    int cap = (int)InterlockedCompareExchange(&g_hotkeyCaptureReq, 0, 0);
     if (cap) {
       if (lastCapture == 0) {
         // 刚进入捕获：先把当前按键状态记下来，避免把"已经按着的键"当成新按键
@@ -166,7 +166,7 @@ static DWORD WINAPI HotkeyPollThread(LPVOID) {
         Sleep(5);
         continue;
       }
-      if ((int)g_hotkeyCaptureVK == 0) {
+      if ((int)InterlockedCompareExchange(&g_hotkeyCaptureVK, 0, 0) == 0) {
         bool ctrl = (GetAsyncKeyState(VK_CONTROL) & 0x8000) != 0;
         bool shift = (GetAsyncKeyState(VK_SHIFT) & 0x8000) != 0;
         for (int vk = 0x08; vk <= 0xFE; vk++) {
@@ -188,10 +188,10 @@ static DWORD WINAPI HotkeyPollThread(LPVOID) {
           // The config format supports Ctrl, not Shift/Alt. Do not silently
           // save Shift+key as Ctrl+key: that makes the captured shortcut fail.
           if(shift || (GetAsyncKeyState(VK_MENU)&0x8000))continue;
-          InterlockedExchange(&g_hotkeyCaptureVK, vk);
+          // Publish Ctrl state before VK so GUI reader observes both atomically.
           InterlockedExchange(&g_hotkeyCaptureCtrl, ctrl ? 1 : 0);
-          Log("[CFG] captured vk=0x%X (%s%s)", vk, ctrl ? "CTRL+" : "",
-              shift ? "SHIFT+" : "");
+          InterlockedExchange(&g_hotkeyCaptureVK, vk);
+          Log("[CFG] captured vk=0x%X (%s)", vk, ctrl ? "CTRL+" : "");
           break;
         }
       }
@@ -253,7 +253,7 @@ static void DrawHotkeySetting(const char *label, const char *cfgKey, int *vkp,
                               bool *ctrlp, int captureId) {
   char name[48] = {};
   HotkeyDisplay(*vkp, *ctrlp, name, sizeof(name));
-  bool capturing = ((int)g_hotkeyCaptureReq == captureId);
+  bool capturing = ((int)InterlockedCompareExchange(&g_hotkeyCaptureReq, 0, 0) == captureId);
   ImGui::PushID(captureId);
   ImGui::Text("%s", label);
   ImGui::SameLine(110.0f);
@@ -261,13 +261,13 @@ static void DrawHotkeySetting(const char *label, const char *cfgKey, int *vkp,
     ImGui::Text("%s", name);
     ImGui::SameLine();
     if (ImGui::SmallButton(u8"\u6539\u952e")) {
-      g_hotkeyCaptureVK = 0;
-      g_hotkeyCaptureCtrl = 0;
-      g_hotkeyCaptureReq = captureId;
+      InterlockedExchange(&g_hotkeyCaptureVK, 0);
+      InterlockedExchange(&g_hotkeyCaptureCtrl, 0);
+      InterlockedExchange(&g_hotkeyCaptureReq, captureId);
       Log("[CFG] rebind %s: waiting for a key...", cfgKey);
     }
   } else {
-    int got = (int)g_hotkeyCaptureVK;
+    int got = (int)InterlockedCompareExchange(&g_hotkeyCaptureVK, 0, 0);
     if (got == 0) {
       ImGui::TextDisabled(u8"支持单键或 Ctrl＋键；请松开 Shift / Alt 后录入。");
       ImGui::TextDisabled(
@@ -275,14 +275,15 @@ static void DrawHotkeySetting(const char *label, const char *cfgKey, int *vkp,
           u8"\u4f46\u5355\u5b57\u6bcd\u4f1a\u548c\u6253\u5b57\u51b2\u7a81\uff1b"
           u8"Esc \u53d6\u6d88\uff09");
     } else if (got < 0) {
-      g_hotkeyCaptureReq = 0;
-      g_hotkeyCaptureVK = 0;
+      InterlockedExchange(&g_hotkeyCaptureReq, 0);
+      InterlockedExchange(&g_hotkeyCaptureVK, 0);
       Log("[CFG] rebind %s: cancelled", cfgKey);
     } else {
+      bool gotCtrl = InterlockedCompareExchange(&g_hotkeyCaptureCtrl, 0, 0) != 0;
       *vkp = got;
-      *ctrlp = (g_hotkeyCaptureCtrl != 0);
-      g_hotkeyCaptureReq = 0;
-      g_hotkeyCaptureVK = 0;
+      *ctrlp = gotCtrl;
+      InterlockedExchange(&g_hotkeyCaptureReq, 0);
+      InterlockedExchange(&g_hotkeyCaptureVK, 0);
       char nb[48] = {};
       HotkeyDisplay(*vkp, *ctrlp, nb, sizeof(nb));
       bool saved = SaveHotkeyConfig(cfgKey, *vkp, *ctrlp);
@@ -408,11 +409,15 @@ static bool CreateLayerResources(int w, int h) {
   td.SampleDesc.Count = 1;
   td.Usage = D3D11_USAGE_DEFAULT;
   td.BindFlags = D3D11_BIND_RENDER_TARGET;
-  if (FAILED(g_pd3dDevice->CreateTexture2D(&td, nullptr, &g_pLayerTex)))
+  if (FAILED(g_pd3dDevice->CreateTexture2D(&td, nullptr, &g_pLayerTex))) {
+    ReleaseLayerResources();
     return false;
+  }
   if (FAILED(g_pd3dDevice->CreateRenderTargetView(g_pLayerTex, nullptr,
-                                                   &g_pMainRenderTargetView)))
+                                                   &g_pMainRenderTargetView))) {
+    ReleaseLayerResources();
     return false;
+  }
   // DIB 必须是**整窗大小**：分层窗口的位图源要覆盖整个窗口，
   // 脏矩形只通过 UpdateLayeredWindowIndirect 的 prcDirty 指定
   BITMAPINFO bi = {};
@@ -426,8 +431,10 @@ static bool CreateLayerResources(int w, int h) {
   g_layerDC = CreateCompatibleDC(screen);
   g_layerBmp = CreateDIBSection(screen, &bi, DIB_RGB_COLORS, &g_layerBits, nullptr, 0);
   ReleaseDC(nullptr, screen);
-  if (!g_layerDC || !g_layerBmp || !g_layerBits)
+  if (!g_layerDC || !g_layerBmp || !g_layerBits) {
+    ReleaseLayerResources();
     return false;
+  }
   g_layerOldBmp = SelectObject(g_layerDC, g_layerBmp);
   g_layerW = w;
   g_layerH = h;
@@ -482,13 +489,22 @@ static unsigned long long ImGuiContentHash() {
   unsigned long long h = 1469598103934665603ull;
   if (!dd)
     return h;
+  h ^= (unsigned long long)dd->CmdListsCount;
+  h *= 1099511628211ull;
   for (int n = 0; n < dd->CmdListsCount; n++) {
     const ImDrawList *cl = dd->CmdLists[n];
+    const size_t bytes = (size_t)cl->VtxBuffer.Size * sizeof(ImDrawVert);
+    h ^= (unsigned long long)bytes;
+    h *= 1099511628211ull;
     const unsigned char *p = (const unsigned char *)cl->VtxBuffer.Data;
-    size_t words = (size_t)cl->VtxBuffer.Size * sizeof(ImDrawVert) / 8;
+    const size_t words = bytes / 8;
     const unsigned long long *q = (const unsigned long long *)p;
     for (size_t i = 0; i < words; i++) {
       h ^= q[i];
+      h *= 1099511628211ull;
+    }
+    for (size_t i = words * 8; i < bytes; i++) {
+      h ^= p[i];
       h *= 1099511628211ull;
     }
   }
@@ -496,7 +512,8 @@ static unsigned long long ImGuiContentHash() {
 }
 
 // （后者必须并进来，否则"被擦掉"的像素会残留在分层表面上）
-static bool LayeredDirtyRect(int &ox, int &oy, int &ow, int &oh) {
+static bool LayeredDirtyRect(int &ox, int &oy, int &ow, int &oh,
+                             int &curX, int &curY, int &curW, int &curH) {
   ImDrawData *dd = ImGui::GetDrawData();
   float minx = 1e30f, miny = 1e30f, maxx = -1e30f, maxy = -1e30f;
   if (dd) {
@@ -511,36 +528,49 @@ static bool LayeredDirtyRect(int &ox, int &oy, int &ow, int &oh) {
       }
     }
   }
-  int x0 = 0, y0 = 0, x1 = 0, y1 = 0;
+  int cx0 = 0, cy0 = 0, cx1 = 0, cy1 = 0;
+  bool hasCur = false;
   if (maxx > minx && maxy > miny && minx < 1e29f) {
-    x0 = (int)floorf(minx) - 2;
-    y0 = (int)floorf(miny) - 2;
-    x1 = (int)ceilf(maxx) + 2;
-    y1 = (int)ceilf(maxy) + 2;
+    cx0 = (int)floorf(minx) - 2;
+    cy0 = (int)floorf(miny) - 2;
+    cx1 = (int)ceilf(maxx) + 2;
+    cy1 = (int)ceilf(maxy) + 2;
+    if (cx0 < 0) cx0 = 0;
+    if (cy0 < 0) cy0 = 0;
+    if (cx1 > g_layerW) cx1 = g_layerW;
+    if (cy1 > g_layerH) cy1 = g_layerH;
+    hasCur = (cx1 > cx0 && cy1 > cy0);
   }
-  if (g_prevDirtyW > 0 && g_prevDirtyH > 0) {
-    if (g_prevDirtyX < x0) x0 = g_prevDirtyX;
-    if (g_prevDirtyY < y0) y0 = g_prevDirtyY;
-    if (g_prevDirtyX + g_prevDirtyW > x1) x1 = g_prevDirtyX + g_prevDirtyW;
-    if (g_prevDirtyY + g_prevDirtyH > y1) y1 = g_prevDirtyY + g_prevDirtyH;
+  curX = hasCur ? cx0 : 0;
+  curY = hasCur ? cy0 : 0;
+  curW = hasCur ? (cx1 - cx0) : 0;
+  curH = hasCur ? (cy1 - cy0) : 0;
+
+  bool hasPrev = (g_prevDirtyW > 0 && g_prevDirtyH > 0);
+  int x0 = 0, y0 = 0, x1 = 0, y1 = 0;
+  if (hasCur && hasPrev) {
+    x0 = (std::min)(cx0, g_prevDirtyX);
+    y0 = (std::min)(cy0, g_prevDirtyY);
+    x1 = (std::max)(cx1, g_prevDirtyX + g_prevDirtyW);
+    y1 = (std::max)(cy1, g_prevDirtyY + g_prevDirtyH);
+  } else if (hasCur) {
+    x0 = cx0; y0 = cy0; x1 = cx1; y1 = cy1;
+  } else if (hasPrev) {
+    x0 = g_prevDirtyX; y0 = g_prevDirtyY;
+    x1 = g_prevDirtyX + g_prevDirtyW; y1 = g_prevDirtyY + g_prevDirtyH;
+  } else {
+    return false;
   }
-  // 裁到窗口范围
   if (x0 < 0) x0 = 0;
   if (y0 < 0) y0 = 0;
   if (x1 > g_layerW) x1 = g_layerW;
   if (y1 > g_layerH) y1 = g_layerH;
-  if (x1 - x0 <= 0 || y1 - y0 <= 0) {
-    g_prevDirtyW = g_prevDirtyH = 0;
+  if (x1 - x0 <= 0 || y1 - y0 <= 0)
     return false;
-  }
   ox = x0;
   oy = y0;
   ow = x1 - x0;
   oh = y1 - y0;
-  g_prevDirtyX = ox;
-  g_prevDirtyY = oy;
-  g_prevDirtyW = ow;
-  g_prevDirtyH = oh;
   return true;
 }
 
@@ -631,6 +661,15 @@ static bool PollLayeredFrame() {
     DWORD error=GetLastError();
     if (lastError != error) Log("[GUI] layered: upload failed error=%lu", error);
     lastError=error;
+    // Preserve the full attempted rect so the retry clears any stale pixels.
+    if (g_prevDirtyW > 0 && g_prevDirtyH > 0) {
+      int x0 = (std::min)(g_prevDirtyX, dx), y0 = (std::min)(g_prevDirtyY, dy);
+      int x1 = (std::max)(g_prevDirtyX + g_prevDirtyW, dx + dw);
+      int y1 = (std::max)(g_prevDirtyY + g_prevDirtyH, dy + dh);
+      g_prevDirtyX = x0; g_prevDirtyY = y0; g_prevDirtyW = x1 - x0; g_prevDirtyH = y1 - y0;
+    } else {
+      g_prevDirtyX = dx; g_prevDirtyY = dy; g_prevDirtyW = dw; g_prevDirtyH = dh;
+    }
     g_layerForcePresent=true;
   }
   QueryPerformanceCounter(&t3);
@@ -641,7 +680,9 @@ static bool PollLayeredFrame() {
 static void PresentLayered() {
   if (!g_layerBits || !g_pLayerTex || g_layerReadback.Pending()) return;
   LayeredFrame frame;
-  if (!LayeredDirtyRect(frame.x, frame.y, frame.width, frame.height)) return;
+  int curX = 0, curY = 0, curW = 0, curH = 0;
+  if (!LayeredDirtyRect(frame.x, frame.y, frame.width, frame.height,
+                        curX, curY, curW, curH)) return;
   frame.hash = ImGuiContentHash();
   if (!g_layerForcePresent && frame.hash == g_layerLastHash &&
       frame.x == g_layerLastX && frame.y == g_layerLastY &&
@@ -657,6 +698,10 @@ static void PresentLayered() {
     lastError=hr;
     return;
   }
+  g_prevDirtyX = curX;
+  g_prevDirtyY = curY;
+  g_prevDirtyW = curW;
+  g_prevDirtyH = curH;
   PollLayeredFrame();
 }
 
@@ -699,7 +744,7 @@ static BOOL CALLBACK EnumAnyWindowProc(HWND hwnd, LPARAM lParam) {
   auto *ctx = reinterpret_cast<EnumWindowCtx *>(lParam);
   DWORD pid = 0;
   GetWindowThreadProcessId(hwnd, &pid);
-  if (pid == ctx->pid) {
+  if (pid == ctx->pid && IsWindowVisible(hwnd) && GetWindow(hwnd, GW_OWNER) == nullptr) {
     ctx->result = hwnd;
     return FALSE;
   }
@@ -712,14 +757,17 @@ static HWND FindAnyHwnd() {
   return ctx.result;
 }
 
-static void CreateRenderTarget() {
+static bool CreateRenderTarget() {
+  if (!g_pSwapChain || !g_pd3dDevice)
+    return false;
   ID3D11Texture2D *pBackBuffer = nullptr;
-  g_pSwapChain->GetBuffer(0, IID_PPV_ARGS(&pBackBuffer));
-  if (pBackBuffer) {
-    g_pd3dDevice->CreateRenderTargetView(pBackBuffer, nullptr,
-                                          &g_pMainRenderTargetView);
-    pBackBuffer->Release();
-  }
+  HRESULT hr = g_pSwapChain->GetBuffer(0, IID_PPV_ARGS(&pBackBuffer));
+  if (FAILED(hr) || !pBackBuffer)
+    return false;
+  hr = g_pd3dDevice->CreateRenderTargetView(pBackBuffer, nullptr,
+                                            &g_pMainRenderTargetView);
+  pBackBuffer->Release();
+  return SUCCEEDED(hr) && g_pMainRenderTargetView != nullptr;
 }
 
 static void CleanupRenderTarget() {
@@ -743,20 +791,30 @@ static bool CreateDeviceD3DImpl(HWND hWnd) {
         featureLevelArray, 1, D3D11_SDK_VERSION,
         &g_pd3dDevice, &featureLevel, &g_pd3dDeviceContext);
   }
-  if (FAILED(hr)) return false;
+  if (FAILED(hr) || !g_pd3dDevice || !g_pd3dDeviceContext) return false;
 
   IDXGIDevice *pDxgiDevice = nullptr;
-  g_pd3dDevice->QueryInterface(IID_PPV_ARGS(&pDxgiDevice));
+  hr = g_pd3dDevice->QueryInterface(IID_PPV_ARGS(&pDxgiDevice));
+  if (FAILED(hr) || !pDxgiDevice) return false;
   IDXGIAdapter *pAdapter = nullptr;
-  pDxgiDevice->GetAdapter(&pAdapter);
+  hr = pDxgiDevice->GetAdapter(&pAdapter);
+  if (FAILED(hr) || !pAdapter) {
+    pDxgiDevice->Release();
+    return false;
+  }
   IDXGIFactory2 *pFactory = nullptr;
-  pAdapter->GetParent(IID_PPV_ARGS(&pFactory));
+  hr = pAdapter->GetParent(IID_PPV_ARGS(&pFactory));
+  pAdapter->Release();
+  if (FAILED(hr) || !pFactory) {
+    pDxgiDevice->Release();
+    return false;
+  }
 
-  RECT rc;
+  RECT rc = {};
   GetClientRect(hWnd, &rc);
   DXGI_SWAP_CHAIN_DESC1 sd = {};
-  sd.Width = rc.right - rc.left;
-  sd.Height = rc.bottom - rc.top;
+  sd.Width = (UINT)(std::max)(1L, rc.right - rc.left);
+  sd.Height = (UINT)(std::max)(1L, rc.bottom - rc.top);
   sd.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
   sd.SampleDesc.Count = 1;
   sd.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT;
@@ -766,8 +824,7 @@ static bool CreateDeviceD3DImpl(HWND hWnd) {
   hr = pFactory->CreateSwapChainForComposition(g_pd3dDevice, &sd, nullptr,
                                                 &g_pSwapChain);
   pFactory->Release();
-  pAdapter->Release();
-  if (FAILED(hr)) {
+  if (FAILED(hr) || !g_pSwapChain) {
     Log("[GUI] CreateSwapChainForComposition failed: 0x%08X", hr);
     pDxgiDevice->Release();
     return false;
@@ -775,18 +832,23 @@ static bool CreateDeviceD3DImpl(HWND hWnd) {
 
   hr = DCompositionCreateDevice(pDxgiDevice, IID_PPV_ARGS(&g_pDCompDevice));
   pDxgiDevice->Release();
-  if (FAILED(hr)) {
+  if (FAILED(hr) || !g_pDCompDevice) {
     Log("[GUI] DCompositionCreateDevice failed: 0x%08X", hr);
     return false;
   }
-  g_pDCompDevice->CreateTargetForHwnd(hWnd, TRUE, &g_pDCompTarget);
-  g_pDCompDevice->CreateVisual(&g_pDCompVisual);
+  if (FAILED(g_pDCompDevice->CreateTargetForHwnd(hWnd, TRUE, &g_pDCompTarget)) || !g_pDCompTarget ||
+      FAILED(g_pDCompDevice->CreateVisual(&g_pDCompVisual)) || !g_pDCompVisual ||
+      FAILED(g_pDCompVisual->SetContent(g_pSwapChain)) ||
+      FAILED(g_pDCompTarget->SetRoot(g_pDCompVisual)) ||
+      FAILED(g_pDCompDevice->Commit())) {
+    Log("[GUI] DComposition visual/target setup failed");
+    return false;
+  }
 
-  g_pDCompVisual->SetContent(g_pSwapChain);
-  g_pDCompTarget->SetRoot(g_pDCompVisual);
-  g_pDCompDevice->Commit();
-
-  CreateRenderTarget();
+  if (!CreateRenderTarget()) {
+    Log("[GUI] CreateRenderTarget failed");
+    return false;
+  }
   Log("[GUI] DComp transparent swap chain created");
   return true;
 }
@@ -856,9 +918,9 @@ static LRESULT CALLBACK GuiWndProc(HWND hWnd, UINT msg, WPARAM wParam,
     }
     if (g_pd3dDevice) {
       CleanupRenderTarget();
-      g_pSwapChain->ResizeBuffers(0, (UINT)LOWORD(lParam),
-                                   (UINT)HIWORD(lParam), DXGI_FORMAT_UNKNOWN,
-                                   0);
+      g_pSwapChain->ResizeBuffers(0, (std::max)(1u, (UINT)LOWORD(lParam)),
+                                   (std::max)(1u, (UINT)HIWORD(lParam)),
+                                   DXGI_FORMAT_UNKNOWN, 0);
       CreateRenderTarget();
     }
     return 0;
@@ -880,10 +942,12 @@ static LRESULT CALLBACK GuiWndProc(HWND hWnd, UINT msg, WPARAM wParam,
 
 static const ImWchar *PoserGlyphRanges(ImFontAtlas *atlas) {
   static ImVector<ImWchar> glyphRanges;
-  ImFontGlyphRangesBuilder ranges;
-  ranges.AddRanges(atlas->GetGlyphRangesChineseSimplifiedCommon());
-  ranges.AddRanges(atlas->GetGlyphRangesJapanese());
-  ranges.BuildRanges(&glyphRanges);
+  if (glyphRanges.empty()) {
+    ImFontGlyphRangesBuilder ranges;
+    ranges.AddRanges(atlas->GetGlyphRangesChineseSimplifiedCommon());
+    ranges.AddRanges(atlas->GetGlyphRangesJapanese());
+    ranges.BuildRanges(&glyphRanges);
+  }
   return glyphRanges.Data;
 }
 
@@ -987,31 +1051,91 @@ static const char *OverlayLayoutFilename() {
   return layoutPathUtf8.c_str();
 }
 
+static HMODULE g_guiWndModule = nullptr;
+static int g_guiHwndWaitPolls = 60;
+static DWORD (*g_guiThreadOverride)(LPVOID) = nullptr;
+
+static void ResetOverlayInputState() {
+  g_overlayPanelsDraw = true;
+  g_inputTakeMouse = false;
+  g_inputHoverGizmo = false;
+  g_inputDragging = false;
+  g_inputMouseHeld = false;
+  g_inputWantsText.store(false);
+  g_inputRouteLogged = -1;
+}
+
+static void MarkGuiThreadStopped() {
+  g_guiRunning.store(false);
+  InterlockedExchange(&g_hotkeyPollRun, 0);
+  InterlockedExchange(&g_hotkeyCaptureReq, 0);
+  InterlockedExchange(&g_hotkeyCaptureVK, 0);
+  InterlockedExchange(&g_hotkeyCaptureCtrl, 0);
+  InterlockedExchange(&g_hotkeyToggleReq, 0);
+  InterlockedExchange(&g_hotkeyFreezeReq, 0);
+  InterlockedExchange(&g_mmdHotkeyRequests, 0);
+  InterlockedExchange(&g_leftClickReq, 0);
+}
+
+static void DestroyOverlayWindow() {
+  if (g_guiHwnd) {
+    DestroyWindow(g_guiHwnd);
+    g_guiHwnd = nullptr;
+  }
+  if (g_guiWndModule) {
+    UnregisterClassW(L"EndfieldPoserOverlay", g_guiWndModule);
+    g_guiWndModule = nullptr;
+  }
+  g_overlayCtState = -1;
+  ResetOverlayInputState();
+}
+
 static DWORD GuiThreadBody(LPVOID) {
   g_guiTraceMask = 0;
+  ResetOverlayInputState();
   // Runtime registration is scoped to editor operations, never GPU/message waits.
   // 游戏启动较慢：先轮询等 Unity 主窗口出现（最多 60 秒），再回退任意窗口
   g_gameHwnd = nullptr;
-  for (int i = 0; i < 60 && !g_gameHwnd && g_guiRunning && !RuntimeClosing(); i++) {
+  for (int i = 0; i < g_guiHwndWaitPolls && !g_gameHwnd && g_guiRunning && !RuntimeClosing(); i++) {
     g_gameHwnd = FindGameHwnd();
-    if (!g_gameHwnd)
-      Sleep(1000);
+    if (!g_gameHwnd) {
+      for (int s = 0; s < 10 && g_guiRunning && !RuntimeClosing(); s++)
+        Sleep(100);
+    }
   }
-  if (!g_gameHwnd)
+  if (!g_gameHwnd && g_guiRunning && !RuntimeClosing())
     g_gameHwnd = FindAnyHwnd();
-  if (!g_gameHwnd) {
-    Log("[GUI] No game hwnd, GUI thread exits");
+  if (!g_guiRunning || RuntimeClosing()) {
+    if (!RuntimeClosing() && g_guiShutdownFn) {
+      __try { g_guiShutdownFn(); } __except (1) { Log("[GUI] shutdown hook exception"); }
+    }
+    MarkGuiThreadStopped();
     return 0;
   }
+  if (!g_gameHwnd) {
+    Log("[GUI] No game hwnd, GUI thread exits");
+    MarkGuiThreadStopped();
+    return 0;
+  }
+  HMODULE dllModule = nullptr;
+  GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
+                         GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                     reinterpret_cast<LPCWSTR>(&GuiWndProc), &dllModule);
   WNDCLASSEXW wc = {};
   wc.cbSize = sizeof(wc);
   wc.style = CS_HREDRAW | CS_VREDRAW;
   wc.lpfnWndProc = GuiWndProc;
-  wc.hInstance = GetModuleHandleW(nullptr);
+  wc.hInstance = dllModule ? dllModule : GetModuleHandleW(nullptr);
   wc.lpszClassName = L"EndfieldPoserOverlay";
-  RegisterClassExW(&wc);
+  if (!RegisterClassExW(&wc) && GetLastError() != ERROR_CLASS_ALREADY_EXISTS) {
+    Log("[GUI] ERROR: RegisterClassExW failed (%lu)", GetLastError());
+    MarkGuiThreadStopped();
+    return 0;
+  }
+  g_guiWndModule = wc.hInstance;
+  g_overlayCtState = -1;
 
-  RECT gr;
+  RECT gr = {};
   if (!GameClientRectOnScreen(gr)) GetWindowRect(g_gameHwnd, &gr);
   // WS_EX_NOACTIVATE：平时绝不抢游戏焦点（键盘永远归游戏）。
   // 不加 WS_EX_TRANSPARENT：该标志对非分层窗口并不能让点击穿透，反而会把整个
@@ -1020,8 +1144,14 @@ static DWORD GuiThreadBody(LPVOID) {
   g_guiHwnd = CreateWindowExW(
       WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
       wc.lpszClassName, L"EndfieldPoserOverlay", WS_POPUP,
-      gr.left, gr.top, gr.right - gr.left, gr.bottom - gr.top,
+      gr.left, gr.top, (std::max)(1L, gr.right - gr.left), (std::max)(1L, gr.bottom - gr.top),
       nullptr, nullptr, wc.hInstance, nullptr);
+  if (!g_guiHwnd) {
+    Log("[GUI] ERROR: CreateWindowExW failed (%lu)", GetLastError());
+    DestroyOverlayWindow();
+    MarkGuiThreadStopped();
+    return 0;
+  }
   // 覆盖层窗口不关联 IME：避免面板获得输入法上下文、一按键盘就弹输入法
   ImmAssociateContext(g_guiHwnd, (HIMC)nullptr);
 
@@ -1038,7 +1168,7 @@ static DWORD GuiThreadBody(LPVOID) {
     Log("[GUI] overlay path: layered (mode=%d)", g_overlayMode);
   if (!useLayered) {
     // DComp 合成在游戏刚启动时可能暂不可用（0x887A0001），重试几次
-    for (int i = 0; i < 8 && !d3dOk; i++) {
+    for (int i = 0; i < 8 && !d3dOk && g_guiRunning && !RuntimeClosing(); i++) {
       // XXMI/3DMigoto 的 d3d11.dll 若在我们之后才注入，第一次检测会漏判；
       // 每次重试都再测一遍，宁可改走分层也别去踩 DComp 的坑
       if (g_overlayMode == 0 && i > 0 && DetectForeignD3D11()) {
@@ -1051,27 +1181,39 @@ static DWORD GuiThreadBody(LPVOID) {
       if (!d3dOk) {
         Log("[GUI] CreateDeviceD3D attempt %d failed, retrying...", i + 1);
         CleanupDeviceD3D();
-        Sleep(1000);
+        for (int s = 0; s < 10 && g_guiRunning && !RuntimeClosing(); s++)
+          Sleep(100);
       }
     }
-    if (!d3dOk && g_overlayMode != 1) {
+    if (!d3dOk && g_overlayMode != 1 && g_guiRunning && !RuntimeClosing()) {
       Log("[GUI] DComp path unavailable, falling back to layered overlay");
       useLayered = true;
     }
   }
   if (useLayered && !d3dOk) {
-    for (int i = 0; i < 3 && !d3dOk; i++) {
+    for (int i = 0; i < 3 && !d3dOk && g_guiRunning && !RuntimeClosing(); i++) {
       d3dOk = CreateDeviceLayered(g_guiHwnd);
       if (!d3dOk) {
         CleanupDeviceD3D();
-        Sleep(500);
+        for (int s = 0; s < 5 && g_guiRunning && !RuntimeClosing(); s++)
+          Sleep(100);
       }
     }
+  }
+  if (!g_guiRunning || RuntimeClosing()) {
+    CleanupDeviceD3D();
+    DestroyOverlayWindow();
+    if (!RuntimeClosing() && g_guiShutdownFn) {
+      __try { g_guiShutdownFn(); } __except (1) { Log("[GUI] shutdown hook exception"); }
+    }
+    MarkGuiThreadStopped();
+    return 0;
   }
   if (!d3dOk) {
     Log("[GUI] ERROR: overlay device creation failed after retries!");
     CleanupDeviceD3D();
-    DestroyWindow(g_guiHwnd);
+    DestroyOverlayWindow();
+    MarkGuiThreadStopped();
     return 0;
   }
 
@@ -1106,6 +1248,7 @@ static DWORD GuiThreadBody(LPVOID) {
   MSG msg;
   ZeroMemory(&msg, sizeof(msg));
   bool s_panelShown = false;
+  int showLogged = -1;
   ULONGLONG nextDrawTick=0;
   while (g_guiRunning && !RuntimeClosing()) {
     if (g_extPollFn)
@@ -1140,9 +1283,8 @@ static DWORD GuiThreadBody(LPVOID) {
     g_overlayPanelsDraw=g_guiVisible &&
       (g_clickThrough || altHeld || g_inputDragging || g_inputWantsText.load() || !poser_agreement::Allowed());
     bool shouldShow = !IsIconic(g_gameHwnd) && g_overlayPanelsDraw;
-    static int s_showLogged = -1;
-    if ((int)shouldShow != s_showLogged) {
-      s_showLogged = (int)shouldShow;
+    if ((int)shouldShow != showLogged) {
+      showLogged = (int)shouldShow;
       Log("[GUI] overlay %s (panel=%d alt=%d)", shouldShow ? "shown" : "hidden",
           (int)g_guiVisible, (int)altHeld);
     }
@@ -1166,7 +1308,8 @@ static DWORD GuiThreadBody(LPVOID) {
           (gr.right - gr.left) != (ow.right - ow.left) ||
           (gr.bottom - gr.top) != (ow.bottom - ow.top)) {
         SetWindowPos(g_guiHwnd, HWND_TOPMOST, gr.left, gr.top,
-                     gr.right - gr.left, gr.bottom - gr.top,
+                     (std::max)(1L, gr.right - gr.left),
+                     (std::max)(1L, gr.bottom - gr.top),
                      SWP_NOACTIVATE);
       }
     } else if (s_panelShown) {
@@ -1262,6 +1405,9 @@ static DWORD GuiThreadBody(LPVOID) {
     }
 
     ImGui::Render();
+    if (!g_pMainRenderTargetView) {
+      continue;
+    }
     TraceGuiStage(1, "set and clear render target");
     const float clear_color[4] = {0.0f, 0.0f, 0.0f, 0.0f};
     g_pd3dDeviceContext->OMSetRenderTargets(1, &g_pMainRenderTargetView,
@@ -1274,12 +1420,13 @@ static DWORD GuiThreadBody(LPVOID) {
     if (g_layeredOverlay) {
       PresentLayered();
       // Pose updates run on the game callback / independent fallback.
-    } else {
+    } else if (g_pSwapChain) {
       g_pSwapChain->Present(0, 0);
     }
   }
 
   Log("[GUI] Shutting down...");
+  InterlockedExchange(&g_hotkeyPollRun, 0);
   recording_display::Shutdown();
   StopGameFrameDriver();
   if (g_guiShutdownFn) {
@@ -1293,44 +1440,64 @@ static DWORD GuiThreadBody(LPVOID) {
   ImGui_ImplWin32_Shutdown();
   ImGui::DestroyContext();
   CleanupDeviceD3D();
-  DestroyWindow(g_guiHwnd);
+  DestroyOverlayWindow();
+  MarkGuiThreadStopped();
   return 0;
 }
 
 static DWORD WINAPI GuiThread(LPVOID arg) {
   try {
     Log("[GUI] runtime registration scoped to editor operations");
-    return GuiThreadBody(arg);
+    DWORD rc = g_guiThreadOverride ? g_guiThreadOverride(arg) : GuiThreadBody(arg);
+    MarkGuiThreadStopped();
+    return rc;
   } catch (...) {
     Log("[GUI] native thread interrupted; releasing runtime registration");
-    g_guiRunning = false;
-    g_hotkeyPollRun = 0;
+    MarkGuiThreadStopped();
+    recording_display::Shutdown();
     StopGameFrameDriver();
     if (g_guiShutdownFn) g_guiShutdownFn();
+    if (ImGui::GetCurrentContext()) {
+      ImGuiIO &io = ImGui::GetIO();
+      if (io.BackendRendererUserData) ImGui_ImplDX11_Shutdown();
+      if (io.BackendPlatformUserData) ImGui_ImplWin32_Shutdown();
+      ImGui::DestroyContext();
+    }
+    CleanupDeviceD3D();
+    DestroyOverlayWindow();
     return 0;
   }
 }
 
+static bool ReapStoppedGuiThreads() {
+  if (g_guiThreadHandle) {
+    if (WaitForSingleObject(g_guiThreadHandle, 0) != WAIT_OBJECT_0)
+      return false;
+    CloseHandle(g_guiThreadHandle);
+    g_guiThreadHandle = nullptr;
+  }
+  if (g_hotkeyThreadHandle) {
+    if (WaitForSingleObject(g_hotkeyThreadHandle, 0) != WAIT_OBJECT_0)
+      return false;
+    CloseHandle(g_hotkeyThreadHandle);
+    g_hotkeyThreadHandle = nullptr;
+  }
+  return true;
+}
+
 static void StartGuiThread() {
   if (RuntimeClosing() || poser_close::Closing() || g_guiRunning) return;
-  if(g_guiThreadHandle) {
-    if(WaitForSingleObject(g_guiThreadHandle,0)!=WAIT_OBJECT_0)return;
-    CloseHandle(g_guiThreadHandle);g_guiThreadHandle=nullptr;
-  }
-  if(g_hotkeyThreadHandle) {
-    if(WaitForSingleObject(g_hotkeyThreadHandle,0)!=WAIT_OBJECT_0)return;
-    CloseHandle(g_hotkeyThreadHandle);g_hotkeyThreadHandle=nullptr;
-  }
+  if (!ReapStoppedGuiThreads()) return;
   g_guiRunning = true;
-  if (!g_hotkeyPollRun) {
-    g_hotkeyPollRun = 1;
+  if (!InterlockedCompareExchange(&g_hotkeyPollRun, 0, 0)) {
+    InterlockedExchange(&g_hotkeyPollRun, 1);
     g_hotkeyThreadHandle=CreateThread(nullptr, 0, HotkeyPollThread, nullptr, 0, nullptr);
+    if (!g_hotkeyThreadHandle) InterlockedExchange(&g_hotkeyPollRun, 0);
   }
   g_guiThreadHandle=CreateThread(nullptr, 0, GuiThread, nullptr, 0, nullptr);
-  if(!g_guiThreadHandle){g_guiRunning=false;g_hotkeyPollRun=0;}
+  if(!g_guiThreadHandle)MarkGuiThreadStopped();
 }
 
 static void StopGuiThread() {
-  g_guiRunning = false;
-  g_hotkeyPollRun = 0;
+  MarkGuiThreadStopped();
 }

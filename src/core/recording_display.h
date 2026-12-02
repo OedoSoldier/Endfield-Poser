@@ -46,25 +46,29 @@ inline void Shutdown() {
   End();if(window){DestroyWindow(window);window=nullptr;}
   if(windowModule){UnregisterClassW(L"EndfieldPoserRecordingDisplay",windowModule);windowModule=nullptr;}nextTick=0;
 }
+inline void Fail() {
+  failed=true;ready=false;
+  if(window){DestroyWindow(window);window=nullptr;}
+}
 inline void Tick(HWND game,HWND panels) {
   if(!requested.load()) {if(window||windowModule)Shutdown();return;}
   if(failed.load())return;
   const auto now=GetTickCount64();if(now<nextTick)return;nextTick=now+16;
-  if(!IsWindow(game)){failed=true;return;}
+  if(!IsWindow(game)){Fail();return;}
   const auto fg=GetForegroundWindow();const bool show=fg&&!IsIconic(game)&&(fg==game||fg==panels);
   if(!show){if(window)ShowWindow(window,SW_HIDE);return;}
   RECT rect{};POINT origin{};
-  if(!GetClientRect(game,&rect)||!ClientToScreen(game,&origin)||rect.right<=0||rect.bottom<=0) {failed=true;return;}
+  if(!GetClientRect(game,&rect)||!ClientToScreen(game,&origin)||rect.right<=0||rect.bottom<=0) {Fail();return;}
   if(!window) {
     // Use this DLL's module, so WndProc never points at unloaded executable code.
     HMODULE module=nullptr;GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS|GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
       reinterpret_cast<LPCWSTR>(&WndProc),&module);
     WNDCLASSW cls{};cls.hInstance=module;cls.lpfnWndProc=WndProc;cls.lpszClassName=L"EndfieldPoserRecordingDisplay";
-    if(!RegisterClassW(&cls)&&GetLastError()!=ERROR_CLASS_ALREADY_EXISTS){failed=true;return;}
+    if(!RegisterClassW(&cls)&&GetLastError()!=ERROR_CLASS_ALREADY_EXISTS){Fail();return;}
     windowModule=module;
     window=CreateWindowExW(WS_EX_TOOLWINDOW|WS_EX_NOACTIVATE|WS_EX_LAYERED|WS_EX_TRANSPARENT,
       cls.lpszClassName,L"Endfield Poser recording",WS_POPUP,origin.x,origin.y,rect.right,rect.bottom,game,nullptr,module,nullptr);
-    if(!window||!SetLayeredWindowAttributes(window,0,255,LWA_ALPHA)){failed=true;if(window){DestroyWindow(window);window=nullptr;}return;}
+    if(!window||!SetLayeredWindowAttributes(window,0,255,LWA_ALPHA)){Fail();return;}
     paintedDone=paintedTotal=~0u;
   }
   RECT current{};GetWindowRect(window,&current);
@@ -74,7 +78,7 @@ inline void Tick(HWND game,HWND panels) {
   HWND behind=IsWindowVisible(panels)?panels:HWND_TOPMOST;
   const bool orderChanged=behind==HWND_TOPMOST?!(GetWindowLongPtrW(window,GWL_EXSTYLE)&WS_EX_TOPMOST):GetWindow(window,GW_HWNDPREV)!=behind;
   if(moved||!wasVisible||orderChanged) {
-    if(!SetWindowPos(window,behind,origin.x,origin.y,rect.right,rect.bottom,SWP_NOACTIVATE|SWP_SHOWWINDOW)) {failed=true;return;}
+    if(!SetWindowPos(window,behind,origin.x,origin.y,rect.right,rect.bottom,SWP_NOACTIVATE|SWP_SHOWWINDOW)) {Fail();return;}
   }
   if(!wasVisible||moved||paintedDone!=done.load()||paintedTotal!=total.load()||paintedRestore!=restoring.load()) {
     paintedDone=done;paintedTotal=total;paintedRestore=restoring;
@@ -82,7 +86,7 @@ inline void Tick(HWND game,HWND panels) {
   }
   if(!ready.load()) {
     GdiFlush();
-    if(FAILED(DwmFlush())){failed=true;return;}
+    if(FAILED(DwmFlush())){Fail();return;}
     if(requested.load())ready=true; // Producer waits for the first painted cover.
   }
 }

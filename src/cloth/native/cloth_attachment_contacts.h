@@ -85,7 +85,9 @@ static bool ClothAttachmentCopy(ClothAttachmentContact &l,void *source) {
   if(!go||!label)return false;const uint32_t hold=il2cpp_gchandle_new(go,false),text=il2cpp_gchandle_new(label,false);
   if(!hold||!text){if(hold)il2cpp_gchandle_free(hold);if(text)il2cpp_gchandle_free(text);return false;}
   const bool made=ClothInvoke(ctor,go,args,unused);l.shapes.emplace_back();auto &s=l.shapes.back();
-  s.go=ClothProtect(go);s.source=ClothProtect(source);il2cpp_gchandle_free(hold);il2cpp_gchandle_free(text);
+  s.go=ClothProtect(go);s.source=ClothProtect(source);
+  if(made&&!s.go.handle){void *destroy[]{go};ClothInvoke(ClothMethod(SurfaceClass("UnityEngine","Object"),"Destroy","System.Void","UnityEngine.Object",true),nullptr,destroy,unused);}
+  il2cpp_gchandle_free(hold);il2cpp_gchandle_free(text);
   Vector3 parentScale{};if(!CollisionScale(parent,parentScale)||!eiem_collision::UniformPositive(CollisionV(parentScale)))return false;
   const float scale=geometry.scale.x/parentScale.x;
   if(!made||!s.go.handle||!s.source.handle||!SurfaceTRS(CollisionTransform(go),parent,Vector3{},Quaternion{0,0,0,1},Vector3{scale,scale,scale}))return false;
@@ -131,7 +133,7 @@ static bool ClothAttachmentUnregistered(const ClothAttachmentContact &l,void *c)
   Log("[CLOTH-CONTACT-RELEASE] receiver=%d team=%d nativeSlotAbsent=1 componentExitConfirmed=1",l.receiver.id.instance,team);
   return true;
 }
-static bool ClothAttachmentRetire(ClothAttachmentContact &l) {
+static bool ClothAttachmentRetire(ClothAttachmentContact &l,bool freeHandles=true) {
   void *list=CollisionGc(l.list),*unused=nullptr;
   for(auto &s:l.shapes)if(s.added) {
     auto c=CollisionGc(s.collider.handle);bool has=false;
@@ -154,7 +156,8 @@ static bool ClothAttachmentRetire(ClothAttachmentContact &l) {
       if(go&&!ClothInvoke(ClothMethod(SurfaceClass("UnityEngine","Object"),"Destroy","System.Void","UnityEngine.Object",true),nullptr,args,unused))return false;
       s.destroyed=true;}
   }
-  ClothAttachmentFree(l);return true;
+  if(freeHandles)ClothAttachmentFree(l);
+  return true;
 }
 static bool ClothAttachmentLeased(void *bbc) {
   for(const auto &s:s_clothBoneSlots)if(s.lease) {

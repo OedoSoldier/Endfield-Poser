@@ -35,9 +35,14 @@ inline void WriteRigPresetHistory(const std::filesystem::path &path,
     std::ofstream stream(temporary,std::ios::binary|std::ios::trunc);
     stream << nlohmann::json{{"version",1},{"file",file.u8string()},{"requires_pmx",requiresPmx}}.dump(2);
     stream.flush();
-    if(!stream)throw std::runtime_error(u8"无法记录上次使用的适配预设");
+    if(!stream) {
+      DeleteFileW(temporary.c_str());
+      throw std::runtime_error(u8"无法记录上次使用的适配预设");
+    }
   }
-  if(!MoveFileExW(temporary.c_str(),path.c_str(),MOVEFILE_REPLACE_EXISTING|MOVEFILE_WRITE_THROUGH))
+  if(!MoveFileExW(temporary.c_str(),path.c_str(),MOVEFILE_REPLACE_EXISTING|MOVEFILE_WRITE_THROUGH)) {
+    DeleteFileW(temporary.c_str());
     throw std::runtime_error(u8"无法替换适配预设记录");
+  }
 }
 } // namespace mmd

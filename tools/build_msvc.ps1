@@ -101,6 +101,21 @@ function Invoke-Cl([string]$CompileArgs) {
   if ($LASTEXITCODE -ne 0) { throw "cl failed: $CompileArgs" }
 }
 
+function Test-UpToDate([string[]]$Outputs, [string[]]$Inputs) {
+  if (-not $Outputs -or -not $Inputs) { return $false }
+  $oldestOut = [datetime]::MaxValue
+  foreach ($out in $Outputs) {
+    if (-not (Test-Path -LiteralPath $out -PathType Leaf)) { return $false }
+    $t = (Get-Item -LiteralPath $out).LastWriteTimeUtc
+    if ($t -lt $oldestOut) { $oldestOut = $t }
+  }
+  foreach ($inFile in $Inputs) {
+    if (-not (Test-Path -LiteralPath $inFile -PathType Leaf)) { return $false }
+    if ((Get-Item -LiteralPath $inFile).LastWriteTimeUtc -gt $oldestOut) { return $false }
+  }
+  return $true
+}
+
 # Standalone offline utility; static runtime so no Blender/Python/game is needed.
 & (Join-Path $sdkBin 'rc.exe') /nologo /fo build\obj\camera_repair.res tools\camera_repair.rc
 if ($LASTEXITCODE -ne 0) { throw 'Camera repair resource compilation failed.' }
@@ -111,26 +126,64 @@ if ($CameraRepairOnly) {
 }
 
 Write-Host '=== Preparing embedded clothing resources ==='
-Invoke-Cl "$common $inc src\build\cloth_resources.cpp /Fe:build\cloth_resources.exe /link $sdkLibFlags"
-& '.\build\cloth_resources.exe' --repo $root --pack
-if ($LASTEXITCODE -ne 0) { throw 'Clothing resource packing failed' }
+$clothToolInputs = @('src\build\cloth_resources.cpp', 'src\build\cloth_resources.h', 'src\cloth\bonecloth\cloth_bonecloth_recipe.h') +
+  @(Get-ChildItem -LiteralPath 'src\cloth\resources','src\cloth\generated' -Filter '*.h' -File | ForEach-Object FullName)
+if (-not (Test-UpToDate @('build\cloth_resources.exe') $clothToolInputs)) {
+  Invoke-Cl "$common $inc src\build\cloth_resources.cpp /Fe:build\cloth_resources.exe /link $sdkLibFlags"
+}
+$clothPackOutputs = @(4303..4314 | ForEach-Object { "build\cloth\resources\$_.bin" })
+$clothPackInputs = @('build\cloth_resources.exe', 'src\poser.rc', 'src\build\cloth_resources.h') +
+  @(Get-ChildItem -LiteralPath 'assets\cloth' -File | Where-Object { $_.Extension -in @('.bin', '.bundle') } | ForEach-Object FullName) +
+  @(Get-ChildItem -LiteralPath 'src\cloth\resources','src\cloth\generated' -Filter '*.h' -File | ForEach-Object FullName)
+if (-not (Test-UpToDate $clothPackOutputs $clothPackInputs)) {
+  & '.\build\cloth_resources.exe' --repo $root --pack
+  if ($LASTEXITCODE -ne 0) { throw 'Clothing resource packing failed' }
+}
+
 New-Item -ItemType Directory -Force -Path 'build\obj\brotli' | Out-Null
 $decoderSources = @(Get-ChildItem -LiteralPath 'deps\brotli\c\common','deps\brotli\c\dec' -Filter '*.c' -File)
-foreach ($file in $decoderSources) {
-  Invoke-Cl ('/nologo /O2 /MD /c /TC /DBROTLI_STATIC /I deps\brotli\c\include /Fo:build\obj\brotli\' + $file.BaseName + '.obj "' + $file.FullName + '"')
+$decoderHeaders = @(Get-ChildItem -LiteralPath 'deps\brotli\c' -Filter '*.h' -Recurse -File | ForEach-Object FullName)
+$decoderInputs = @($decoderSources | ForEach-Object FullName) + $decoderHeaders
+if (-not (Test-UpToDate @('build\obj\cloth_decoder.lib') $decoderInputs)) {
+  $decoderSourceArgs = ($decoderSources | ForEach-Object { '"' + $_.FullName + '"' }) -join ' '
+  Invoke-Cl "/nologo /O2 /MD /MP /c /TC /DBROTLI_STATIC /I deps\brotli\c\include /Fo:build\obj\brotli\ $decoderSourceArgs"
+  $decoderObjects = @($decoderSources | ForEach-Object { 'build\obj\brotli\' + $_.BaseName + '.obj' })
+  & lib /nologo /OUT:build\obj\cloth_decoder.lib $decoderObjects
+  if ($LASTEXITCODE -ne 0) { throw 'Clothing decoder library failed' }
 }
-& lib /nologo /OUT:build\obj\cloth_decoder.lib (Get-ChildItem -LiteralPath 'build\obj\brotli' -Filter '*.obj' -File | ForEach-Object FullName)
-if ($LASTEXITCODE -ne 0) { throw 'Clothing decoder library failed' }
 
 New-Item -ItemType Directory -Force -Path 'build\obj\deflate' | Out-Null
-$deflateSources = @('deflate_compress', 'zlib_compress', 'adler32', 'utils', 'x86/cpu_features', 'arm/cpu_features')
-$deflateObjects = foreach ($source in $deflateSources) {
-  $object = 'build\obj\deflate\' + $source.Replace('/', '_') + '.obj'
-  Invoke-Cl ('/nologo /O2 /MD /c /TC /std:c11 /Fo:"' + $object + '" "deps\libdeflate\lib\' + $source + '.c"') | Out-Host
-  $object
+$deflateBatchSources = @('deflate_compress', 'zlib_compress', 'adler32', 'utils', 'x86/cpu_features')
+$deflateInputs = @(Get-ChildItem -LiteralPath 'deps\libdeflate' -Include '*.c','*.h' -Recurse -File | ForEach-Object FullName)
+if (-not (Test-UpToDate @('build\obj\recording_deflate.lib') $deflateInputs)) {
+  $deflateBatchArgs = ($deflateBatchSources | ForEach-Object { '"deps\libdeflate\lib\' + $_ + '.c"' }) -join ' '
+  Invoke-Cl "/nologo /O2 /MD /MP /c /TC /std:c11 /Fo:build\obj\deflate\ $deflateBatchArgs"
+  Invoke-Cl '/nologo /O2 /MD /c /TC /std:c11 /Fo:"build\obj\deflate\arm_cpu_features.obj" "deps\libdeflate\lib\arm/cpu_features.c"'
+  $deflateObjects = @(
+    'build\obj\deflate\deflate_compress.obj',
+    'build\obj\deflate\zlib_compress.obj',
+    'build\obj\deflate\adler32.obj',
+    'build\obj\deflate\utils.obj',
+    'build\obj\deflate\cpu_features.obj',
+    'build\obj\deflate\arm_cpu_features.obj'
+  )
+  & lib /nologo /OUT:build\obj\recording_deflate.lib $deflateObjects
+  if ($LASTEXITCODE -ne 0) { throw 'Recording compression library failed' }
 }
-& lib /nologo /OUT:build\obj\recording_deflate.lib $deflateObjects
-if ($LASTEXITCODE -ne 0) { throw 'Recording compression library failed' }
+
+New-Item -ItemType Directory -Force -Path 'build\obj\imgui' | Out-Null
+$imguiSources = @(
+  'deps\imgui\imgui.cpp', 'deps\imgui\imgui_draw.cpp', 'deps\imgui\imgui_tables.cpp', 'deps\imgui\imgui_widgets.cpp',
+  'deps\imgui\imgui_impl_dx11.cpp', 'deps\imgui\imgui_impl_win32.cpp', 'deps\imguizmo\ImGuizmo.cpp'
+)
+$imguiHeaders = @(Get-ChildItem -LiteralPath 'deps\imgui','deps\imguizmo' -Filter '*.h' -File | ForEach-Object FullName)
+if (-not (Test-UpToDate @('build\obj\imgui.lib') ($imguiSources + $imguiHeaders))) {
+  $imguiSourceArgs = ($imguiSources | ForEach-Object { '"' + $_ + '"' }) -join ' '
+  Invoke-Cl "$common $inc /MP /c /Fo:build\obj\imgui\ $imguiSourceArgs"
+  $imguiObjects = @($imguiSources | ForEach-Object { 'build\obj\imgui\' + [IO.Path]::GetFileNameWithoutExtension($_) + '.obj' })
+  & lib /nologo /OUT:build\obj\imgui.lib $imguiObjects
+  if ($LASTEXITCODE -ne 0) { throw 'ImGui library failed' }
+}
 
 Write-Host '=== Compiling version resource ==='
 # cl 不处理 .rc；必须先用 rc.exe 编成 .res，再交给链接器
@@ -146,11 +199,9 @@ if (-not (Test-Path 'build\obj\poser.res')) {
 }
 
 Write-Host '=== Building poser.dll ==='
-$poserArgs = "$common /DPOSER_ENABLE_XXMI_BRIDGE=$bridgeFlag /DBROTLI_STATIC /DAPPLEPIE_PLUGIN_IMPL $inc /I deps\brotli\c\include /LD " +
+$poserArgs = "$common /DPOSER_ENABLE_XXMI_BRIDGE=$bridgeFlag /DAPPLEPIE_PLUGIN_IMPL $inc /LD " +
   'src\poser.cpp ' +
-  'build\obj\poser.res build\obj\cloth_decoder.lib build\obj\recording_deflate.lib ' +
-  'deps\imgui\imgui.cpp deps\imgui\imgui_draw.cpp deps\imgui\imgui_tables.cpp deps\imgui\imgui_widgets.cpp ' +
-  'deps\imgui\imgui_impl_dx11.cpp deps\imgui\imgui_impl_win32.cpp deps\imguizmo\ImGuizmo.cpp ' +
+  'build\obj\poser.res build\obj\imgui.lib build\obj\cloth_decoder.lib build\obj\recording_deflate.lib ' +
   "/Fe:$pluginDir\poser.dll " +
   "/link /NODEFAULTLIB:LIBCMT /MAP:$pluginDir\poser.map $sdkLibFlags d3d11.lib dxgi.lib d3dcompiler.lib dwmapi.lib ole32.lib deps\minhook_lib\lib\libMinHook.x64.lib"
 Invoke-Cl $poserArgs
@@ -171,9 +222,9 @@ Write-Host ''
 if ($RunTests) {
 Write-Host '=== Running local tests (MSVC) ==='
 $tests = @(
-  @{ Name = 'test_camera_repair'; Src = 'tests\test_camera_repair.cpp' }
-  @{ Name = 'test_blender_protocol'; Src = 'tests\test_blender_protocol.cpp' }
-  @{ Name = 'test_tool_close'; Src = 'tests\test_tool_close.cpp' }
+  @{ Name = 'test_camera_repair'; Src = 'tests\test_camera_repair.cpp' },
+  @{ Name = 'test_blender_protocol'; Src = 'tests\test_blender_protocol.cpp' },
+  @{ Name = 'test_tool_close'; Src = 'tests\test_tool_close.cpp' },
   @{ Name = 'test_user_agreement'; Src = 'tests\test_user_agreement.cpp' },
   @{ Name = 'test_agreement_ui'; Src = 'tests\test_agreement_ui.cpp' },
   @{ Name = 'test_slider_input'; Src = 'tests\test_slider_input.cpp' },
@@ -184,6 +235,7 @@ $tests = @(
   @{ Name = 'test_plugin_paths'; Src = 'tests\test_plugin_paths.cpp' },
   @{ Name = 'test_layered_readback'; Src = 'tests\test_layered_readback.cpp' },
   @{ Name = 'test_overlay_device'; Src = 'tests\test_overlay_device.cpp' },
+  @{ Name = 'test_recording_display'; Src = 'tests\test_recording_display.cpp' },
   @{ Name = 'test_quat';      Src = 'tests\test_quat.cpp' },
   @{ Name = 'test_native_cloth'; Src = 'tests\test_native_cloth.cpp' },
   @{ Name = 'test_cloth_runtime'; Src = 'tests\test_cloth_runtime.cpp' },
@@ -220,30 +272,32 @@ $tests = @(
   @{ Name = 'test_smc_squad'; Src = 'tests\test_smc_squad.cpp' },
   @{ Name = 'test_mmd_squad_runtime'; Src = 'tests\test_mmd_squad_runtime.cpp' },
   @{ Name = 'test_squad_api'; Src = 'tests\test_squad_api.cpp' },
-  @{ Name = 'test_character_capture'; Src = 'tests\test_character_capture.cpp' }
-  @{ Name = 'test_component_query'; Src = 'tests\test_component_query.cpp' }
-  @{ Name = 'test_smc_switch'; Src = 'tests\test_smc_switch.cpp' }
-  @{ Name = 'test_smc_ownership'; Src = 'tests\test_smc_ownership.cpp' }
-  @{ Name = 'test_smc_automation'; Src = 'tests\test_smc_automation.cpp' }
-  @{ Name = 'test_smc_abi'; Src = 'tests\test_smc_abi.cpp' }
-  @{ Name = 'test_character_faces'; Src = 'tests\test_character_faces.cpp' }
-  @{ Name = 'test_face_mixing'; Src = 'tests\test_face_mixing.cpp' }
-  @{ Name = 'test_face_runtime'; Src = 'tests\test_face_runtime.cpp' }
-  @{ Name = 'test_mmd_face_controls'; Src = 'tests\test_mmd_face_controls.cpp' }
-  @{ Name = 'test_eye_gaze'; Src = 'tests\test_eye_gaze.cpp' }
-  @{ Name = 'test_eye_gaze_runtime'; Src = 'tests\test_eye_gaze_runtime.cpp' }
-  @{ Name = 'test_blush_runtime'; Src = 'tests\test_blush_runtime.cpp' }
-  @{ Name = 'test_frame_limit'; Src = 'tests\test_frame_limit.cpp' }
-  @{ Name = 'test_clean_view'; Src = 'tests\test_clean_view.cpp' }
-  @{ Name = 'test_transparent_capture'; Src = 'tests\test_transparent_capture.cpp' }
-  @{ Name = 'test_mmd_recording'; Src = 'tests\test_mmd_recording.cpp' }
+  @{ Name = 'test_character_capture'; Src = 'tests\test_character_capture.cpp' },
+  @{ Name = 'test_component_query'; Src = 'tests\test_component_query.cpp' },
+  @{ Name = 'test_smc_switch'; Src = 'tests\test_smc_switch.cpp' },
+  @{ Name = 'test_smc_ownership'; Src = 'tests\test_smc_ownership.cpp' },
+  @{ Name = 'test_smc_automation'; Src = 'tests\test_smc_automation.cpp' },
+  @{ Name = 'test_smc_abi'; Src = 'tests\test_smc_abi.cpp' },
+  @{ Name = 'test_smc_channel_readiness'; Src = 'tests\test_smc_channel_readiness.cpp' },
+  @{ Name = 'test_character_faces'; Src = 'tests\test_character_faces.cpp' },
+  @{ Name = 'test_face_mixing'; Src = 'tests\test_face_mixing.cpp' },
+  @{ Name = 'test_face_runtime'; Src = 'tests\test_face_runtime.cpp' },
+  @{ Name = 'test_mmd_face_controls'; Src = 'tests\test_mmd_face_controls.cpp' },
+  @{ Name = 'test_eye_gaze'; Src = 'tests\test_eye_gaze.cpp' },
+  @{ Name = 'test_eye_gaze_runtime'; Src = 'tests\test_eye_gaze_runtime.cpp' },
+  @{ Name = 'test_blush_runtime'; Src = 'tests\test_blush_runtime.cpp' },
+  @{ Name = 'test_frame_limit'; Src = 'tests\test_frame_limit.cpp' },
+  @{ Name = 'test_clean_view'; Src = 'tests\test_clean_view.cpp' },
+  @{ Name = 'test_transparent_capture'; Src = 'tests\test_transparent_capture.cpp' },
+  @{ Name = 'test_mmd_recording'; Src = 'tests\test_mmd_recording.cpp' },
   @{ Name = 'test_mmd_recording_runtime'; Src = 'tests\test_mmd_recording_runtime.cpp' }
 )
 foreach ($t in $tests) {
   if (-not (Test-Path -LiteralPath $t.Src)) { throw "Missing local test source: $($t.Src)" }
   $testFeature = if ($t.Name -eq 'test_mod_bridge_runtime') { '/DPOSER_ENABLE_XXMI_BRIDGE=1' } else { '' }
-  $testExtra = if ($t.Name -eq 'test_tool_close') { 'deps\imgui\imgui.cpp deps\imgui\imgui_draw.cpp deps\imgui\imgui_tables.cpp deps\imgui\imgui_widgets.cpp deps\imgui\imgui_impl_dx11.cpp deps\imgui\imgui_impl_win32.cpp deps\imguizmo\ImGuizmo.cpp' } else { '' }
-  Invoke-Cl "$common $testFeature $inc $($t.Src) $testExtra /Fe:build\tests\$($t.Name).exe build\obj\cloth_decoder.lib build\obj\recording_deflate.lib /link $sdkLibFlags"
+  $testExtra = if ($t.Name -eq 'test_tool_close') { 'build\obj\imgui.lib' } else { '' }
+  $testLinkExtra = if ($t.Name -eq 'test_recording_display') { 'user32.lib' } else { '' }
+  Invoke-Cl "$common $testFeature $inc $($t.Src) $testExtra /Fe:build\tests\$($t.Name).exe build\obj\cloth_decoder.lib build\obj\recording_deflate.lib /link /NODEFAULTLIB:LIBCMT $sdkLibFlags $testLinkExtra"
   & ".\build\tests\$($t.Name).exe"
   if ($LASTEXITCODE -ne 0) { throw "test $($t.Name) failed with exit $LASTEXITCODE" }
 }

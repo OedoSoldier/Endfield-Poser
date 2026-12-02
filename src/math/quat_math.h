@@ -37,10 +37,18 @@ struct Quat {
     }
     Vec3 ToEulerDeg() const {              // 与 FromEulerDeg 互逆（YXZ）
         const float R2D=180.0f/3.14159265358979f;
-        float sp=2.0f*(w*y - x*z); sp = sp>1.0f?1.0f:(sp<-1.0f?-1.0f:sp);
-        float rx=std::atan2(2.0f*(w*x+y*z), 1.0f-2.0f*(x*x+y*y));
-        float ry=std::asin(sp);
-        float rz=std::atan2(2.0f*(w*z+x*y), 1.0f-2.0f*(y*y+z*z));
+        Quat q = NormQ(*this);
+        float sx = 2.0f*(q.w*q.x - q.y*q.z);
+        sx = sx>1.0f?1.0f:(sx<-1.0f?-1.0f:sx);
+        float rx = std::asin(sx);
+        float ry, rz;
+        if (std::fabs(sx) < 0.99999f) {
+            ry = std::atan2(2.0f*(q.x*q.z + q.w*q.y), 1.0f - 2.0f*(q.x*q.x + q.y*q.y));
+            rz = std::atan2(2.0f*(q.x*q.y + q.w*q.z), 1.0f - 2.0f*(q.x*q.x + q.z*q.z));
+        } else {
+            ry = std::atan2(2.0f*(q.w*q.y - q.x*q.z), 1.0f - 2.0f*(q.y*q.y + q.z*q.z));
+            rz = 0.0f;
+        }
         return {rx*R2D, ry*R2D, rz*R2D};
     }
     static Quat Slerp(Quat a, Quat b, float t){

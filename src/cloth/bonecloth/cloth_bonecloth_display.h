@@ -94,7 +94,7 @@ static void __fastcall ClothDisplaySetCount(eiem_cloth_display::Job *job,int cou
   if(!job||!ClothOnMainThread()||s_clothInputUpdateDepth!=1||_ReturnAddress()!=s_clothDisplayCallsite)return;
   const auto roots=job->roots;
   for(unsigned actor=0;actor<ClothActorCount;++actor) {
-    const auto &view=s_clothDisplayViews.values[actor];if(!view||!view->Ready())continue;
+    const auto *view=s_clothDisplayViews.TryAt(actor);if(!view||!view->Ready())continue;
     ClothActorScope scope(actor);ClothDisplayAdaptProtected(job,count,_ReturnAddress(),roots);
   }
 }

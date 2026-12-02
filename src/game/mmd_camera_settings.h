@@ -37,8 +37,10 @@ struct FixedCameraStore {
       std::filesystem::create_directories(path.parent_path());auto temp=path;temp+=L".tmp";
       {std::ofstream f(temp,std::ios::binary);f<<WriteFixedCameraSettings(s).dump(2);f.close();
        if(!f)throw std::runtime_error("Cannot write fixed camera settings");}
-      if(!MoveFileExW(temp.c_str(),path.c_str(),MOVEFILE_REPLACE_EXISTING|MOVEFILE_WRITE_THROUGH))
+      if(!MoveFileExW(temp.c_str(),path.c_str(),MOVEFILE_REPLACE_EXISTING|MOVEFILE_WRITE_THROUGH)) {
+        DeleteFileW(temp.c_str());
         throw std::runtime_error("Cannot replace fixed camera settings");
+      }
       status=u8"跟踪参数已保存；下次需手动开启";return true;
     }catch(const std::exception &e){status=std::string(u8"保存失败：")+e.what();return false;}
   }
@@ -79,8 +81,10 @@ struct CameraPresetStore {
       if(text.size()>2*1024*1024)throw std::runtime_error(u8"镜头预设文件已达大小上限");
       std::filesystem::create_directories(path.parent_path());auto temp=path;temp+=L".tmp";
       {std::ofstream f(temp,std::ios::binary);f<<text;f.close();if(!f)throw std::runtime_error("Cannot write camera settings");}
-      if(!MoveFileExW(temp.c_str(),path.c_str(),MOVEFILE_REPLACE_EXISTING|MOVEFILE_WRITE_THROUGH))
+      if(!MoveFileExW(temp.c_str(),path.c_str(),MOVEFILE_REPLACE_EXISTING|MOVEFILE_WRITE_THROUGH)) {
+        DeleteFileW(temp.c_str());
         throw std::runtime_error("Cannot replace camera settings");
+      }
       profiles=std::move(next);status=u8"已保存；下次选择此角色与镜头时自动读取";return true;
     }catch(const std::exception &e){status=std::string(u8"保存失败：")+e.what();return false;}
   }

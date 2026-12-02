@@ -43,7 +43,13 @@ static void DrawMmdFaceBindings() {
   static int editSource=0;static char filter[128]{};
   ImGui::Combo(u8"编辑映射表",&editSource,u8"角色专属映射\0固定表情映射\0");
   const bool native=editSource==1;
-  const auto catalog=SMCManualCatalog();
+  static int cachedExtraCount = -1;
+  static std::vector<mmd_face_controls::Native> cachedCatalog;
+  if (cachedExtraCount != s_extraMorphCount) {
+    cachedCatalog = SMCManualCatalog();
+    cachedExtraCount = s_extraMorphCount;
+  }
+  const auto &catalog = cachedCatalog;
   ImGui::TextWrapped(u8"每条动作表情可组合多个目标，并分别调整强度。修改自动保存；实际使用方式由上方各部位设置决定。");
   ImGui::TextWrapped(u8"冻结角色或暂停单人播放后，可按住按钮预览标签或整组组合，松开恢复。原始名称放在悬停提示中。");
   if(!g_frozen&&!MmdOwnsPose()) {

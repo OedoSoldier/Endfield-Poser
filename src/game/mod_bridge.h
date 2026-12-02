@@ -193,7 +193,11 @@ static bool ModWriteIfChanged(const std::filesystem::path &path, const std::stri
     f.flush();
     if (!f) return false;
   }
-  return MoveFileExW(temp.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH) != 0;
+  if (!MoveFileExW(temp.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
+    DeleteFileW(temp.c_str());
+    return false;
+  }
+  return true;
 }
 static std::filesystem::path ModBridgeSettingsPath() {
   auto dir = PoserFilePath(L"mmd");
@@ -286,7 +290,7 @@ static ModBridgeScan ModBridgeScanFiles(std::wstring root) {
         if (excluded || mod_bridge::Lower(name) == ownFolder) continue;
         std::error_code type;
         if (it->is_directory(type)) dirs.push_back(name);
-        else if (name.size() > 4 && name.compare(name.size() - 4, 4, ".ini") == 0) files.push_back(name);
+        else if (name.size() > 4 && mod_bridge::Lower(name.substr(name.size() - 4)) == ".ini") files.push_back(name);
       }
       auto order = [](const std::string &a, const std::string &b) { return mod_bridge::Lower(a) < mod_bridge::Lower(b); };
       std::sort(files.begin(), files.end(), order);
@@ -445,7 +449,7 @@ static bool ModBridgeProbe() {
   me.dwSize = sizeof(me);
   bool found = false;
   for (BOOL ok = Module32FirstW(snap, &me); ok && !found; ok = Module32NextW(snap, &me)) {
-    if (_wcsicmp(me.szModule, L"d3d11.dll") || !_wcsnicmp(me.szExePath, system, systemLength)) continue;
+    if (_wcsicmp(me.szModule, L"d3d11.dll") || (systemLength > 0 && !_wcsnicmp(me.szExePath, system, systemLength))) continue;
     std::error_code ec;
     auto dir = std::filesystem::path(me.szExePath).parent_path();
     if (!std::filesystem::exists(dir / L"d3dx.ini", ec)) continue;

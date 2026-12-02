@@ -305,7 +305,11 @@ try {
             Write-Warning '旧安装没有归属记录：仅移除 poser.dll，保留代理 DLL 和所有用户数据。'
         } else {
             # Proxies load all plugin DLLs. Keep them when another plugin needs them.
-            $otherPlugins = @(Get-ChildItem -LiteralPath (Get-Target 'plugin') -Filter '*.dll' -File | Where-Object { $_.Name -ne 'poser.dll' })
+            $pluginDir = Get-Target 'plugin'
+            $otherPlugins = @()
+            if (Test-Path -LiteralPath $pluginDir -PathType Container) {
+                $otherPlugins = @(Get-ChildItem -LiteralPath $pluginDir -Filter '*.dll' -File | Where-Object { $_.Name -ne 'poser.dll' })
+            }
             foreach ($relative in $oldFiles.Keys) {
                 $prior = $oldFiles[$relative]
                 $destination = Get-Target $relative

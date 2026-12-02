@@ -1,6 +1,7 @@
-param(
+﻿param(
   [int]$Msg = 1,   # WM_APP+n：1=切换面板, 90=业务指令
-  [int]$Code = 0   # 业务指令 code（Msg=90 时）：0=切模式 1=冻结/解冻 2=T-pose
+  [int]$Code = 0,  # 业务指令 code（Msg=90 时）：0=切模式 1=冻结/解冻 2=T-pose
+  [string]$ProcessName = ""
 )
 
 Add-Type @'
@@ -16,7 +17,15 @@ public class PM {
 }
 '@
 
-$game = Get-Process -Name 'Endfield*' -ErrorAction SilentlyContinue | Select-Object -First 1
+$game = if ($ProcessName) {
+  Get-Process -Name $ProcessName -ErrorAction SilentlyContinue | Select-Object -First 1
+} else {
+  $exact = Get-Process -Name 'Endfield' -ErrorAction SilentlyContinue | Select-Object -First 1
+  if ($exact) { $exact } else {
+    Get-Process -Name 'Endfield*' -ErrorAction SilentlyContinue |
+      Where-Object { $_.ProcessName -notlike '*Poser*' } | Select-Object -First 1
+  }
+}
 if (-not $game) { Write-Host 'game not running'; exit 1 }
 $targetPid = $game.Id
 $found = [IntPtr]::Zero

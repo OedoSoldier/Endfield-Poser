@@ -49,9 +49,13 @@ inline bool RememberPresetDirectory(const std::filesystem::path &history,int kin
     {
       std::ofstream stream(temporary,std::ios::binary|std::ios::trunc);
       stream<<nlohmann::json{{"version",1},{"folders",folders}}.dump(2);stream.flush();
-      if(!stream)return false;
+      if(!stream){DeleteFileW(temporary.c_str());return false;}
     }
-    return MoveFileExW(temporary.c_str(),history.c_str(),MOVEFILE_REPLACE_EXISTING|MOVEFILE_WRITE_THROUGH)!=0;
+    if(!MoveFileExW(temporary.c_str(),history.c_str(),MOVEFILE_REPLACE_EXISTING|MOVEFILE_WRITE_THROUGH)) {
+      DeleteFileW(temporary.c_str());
+      return false;
+    }
+    return true;
   }catch(const std::exception &){return false;}
 }
 } // namespace mmd

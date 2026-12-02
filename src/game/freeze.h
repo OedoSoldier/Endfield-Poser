@@ -78,6 +78,8 @@ static void CollectIKOnTransform(void *t, int depth) {
           void *arr = Invoke(g_gameObject_GetComponents, go, args);
           if (arr) {
             int cnt = *(int *)((char *)arr + IL2CPP_ARRAY_LEN);
+            if (cnt > 4096)
+              cnt = 4096;
             void **data = (void **)((char *)arr + IL2CPP_ARRAY_DATA);
             for (int i = 0; i < cnt; i++) {
               if (!data[i])
@@ -109,6 +111,8 @@ static void CollectIKOnTransform(void *t, int depth) {
     if (g_transform_get_childCount && g_transform_GetChild) {
       void *cntBoxed = Invoke(g_transform_get_childCount, t);
       int cnt = cntBoxed ? *(int *)((char *)cntBoxed + 16) : 0;
+      if (cnt > 4096)
+        cnt = 4096;
       for (int i = 0; i < cnt; i++) {
         void *params[] = {&i};
         void *ch = Invoke(g_transform_GetChild, t, params);
@@ -150,6 +154,8 @@ static void DumpNativeIkOnce() {
     while (cur && depth < 6) {
       void *it = nullptr, *f;
       while ((f = il2cpp_class_get_fields(cur, &it))) {
+        if (il2cpp_field_get_flags && (il2cpp_field_get_flags(f) & 0x10))
+          continue;
         const char *fn = il2cpp_field_get_name(f);
         size_t fo = il2cpp_field_get_offset(f);
         if (fo >= 0x800)
@@ -177,24 +183,6 @@ static bool AnimatorIsEnabled() {
   bool enabled = true;
   ReadBehaviourEnabled(g_charAnimator, enabled);
   return enabled;
-}
-
-// 抑制除 Animator 外的骨骼写者。
-// 说明（[in-game] 探针，随对应 Task 补全）：
-//   - 从骨动态骨骼/布料物理 → SetAllPhysicsEnabled(false)（本模块）
-//   - FinalIK（BipedIK/Grounder/LookAt）→ 按 {EIEM} s_bipedIK/s_grounderIK
-//     收集逻辑，把 IKSolver weight 写 0 或禁用组件（Task 3.2 联动）
-//   - SkeletalMorphCore.Update（写 m_allMorphBoneDirty=false 跳过）→ Task 4.2
-//   - 角色 ParticleSystem.Pause → 可选
-static void SuppressPoseWriters() {
-  // 只禁用会写 Humanoid 肢体的 IK/动画组件（回弹根源）；
-  // 从骨/布料物理保持开启（头发裙摆继续结算），它们不写人体骨骼。
-  CollectIKComponents();         // 先采集角色身上的 FinalIK/动画组件
-  SetIKComponentsEnabled(false); // 再禁用：BipedIK/Grounder/LookAt/Damper 等
-}
-
-static void RestorePoseWriters() {
-  SetIKComponentsEnabled(true);
 }
 
 // 每帧维持冻结：游戏常会重新启用 Animator/动画组件/IK 组件，

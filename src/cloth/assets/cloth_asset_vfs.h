@@ -29,13 +29,31 @@ inline Bytes ReadFileRange(const std::wstring &path,uint64_t offset,size_t count
   LARGE_INTEGER at{};at.QuadPart=LONGLONG(offset);Need(SetFilePointerEx(f.h,at,nullptr,FILE_BEGIN)!=0,"asset-source-seek");
   Bytes data(count);size_t done=0;while(done<count){DWORD n=0;Need(ReadFile(f.h,data.data()+done,DWORD((std::min)(count-done,size_t(1024*1024))),&n,nullptr)&&n,"asset-source-short-read");done+=n;}return data;
 }
+struct Sha256Provider {
+  BCRYPT_ALG_HANDLE alg=nullptr;ULONG length=0;
+  Sha256Provider() {
+    ULONG result=0;
+    if(BCryptOpenAlgorithmProvider(&alg,BCRYPT_SHA256_ALGORITHM,nullptr,0)<0){alg=nullptr;return;}
+    if(BCryptGetProperty(alg,BCRYPT_HASH_LENGTH,reinterpret_cast<PUCHAR>(&length),sizeof(length),&result,0)<0||length>32) {
+      BCryptCloseAlgorithmProvider(alg,0);alg=nullptr;length=0;
+    }
+  }
+  Sha256Provider(const Sha256Provider&)=delete;Sha256Provider &operator=(const Sha256Provider&)=delete;
+};
 inline std::string Digest(const uint8_t *data,size_t bytes,LPCWSTR type=BCRYPT_SHA256_ALGORITHM) {
-  BCRYPT_ALG_HANDLE alg=nullptr;BCRYPT_HASH_HANDLE hash=nullptr;std::array<uint8_t,32> out{};ULONG result=0,length=0;
-  bool ok=BCryptOpenAlgorithmProvider(&alg,type,nullptr,0)>=0;
-  if(ok)ok=BCryptGetProperty(alg,BCRYPT_HASH_LENGTH,reinterpret_cast<PUCHAR>(&length),sizeof(length),&result,0)>=0&&length<=out.size();
+  BCRYPT_ALG_HANDLE ownedAlg=nullptr,alg=nullptr;BCRYPT_HASH_HANDLE hash=nullptr;std::array<uint8_t,32> out{};ULONG result=0,length=0;
+  bool ok=false;
+  if(type&&wcscmp(type,BCRYPT_SHA256_ALGORITHM)==0) {
+    static const Sha256Provider sha256;
+    if(sha256.alg){alg=sha256.alg;length=sha256.length;ok=true;}
+  }
+  if(!ok) {
+    ok=BCryptOpenAlgorithmProvider(&ownedAlg,type,nullptr,0)>=0;alg=ownedAlg;
+    if(ok)ok=BCryptGetProperty(alg,BCRYPT_HASH_LENGTH,reinterpret_cast<PUCHAR>(&length),sizeof(length),&result,0)>=0&&length<=out.size();
+  }
   if(ok)ok=BCryptCreateHash(alg,&hash,nullptr,0,nullptr,0,0)>=0;
   if(ok)ok=bytes<=ULONG_MAX&&BCryptHashData(hash,const_cast<PUCHAR>(data),ULONG(bytes),0)>=0&&BCryptFinishHash(hash,out.data(),length,0)>=0;
-  if(hash)BCryptDestroyHash(hash);if(alg)BCryptCloseAlgorithmProvider(alg,0);Need(ok,"asset-digest-failed");return Hex(out.data(),length);
+  if(hash)BCryptDestroyHash(hash);if(ownedAlg)BCryptCloseAlgorithmProvider(ownedAlg,0);Need(ok,"asset-digest-failed");return Hex(out.data(),length);
 }
 inline std::string Digest(const Bytes &b){return Digest(b.data(),b.size());}
 struct VfsSource {

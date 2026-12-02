@@ -32,16 +32,11 @@ inline std::string MirrorBoneName(std::string name) {
   }
   return name;
 }
-// Already-retargeted exports carry native local transforms. Transfer each
-// opposite joint's bind-relative delta through its calibrated parent frame.
-// The destination retains its own bone lengths and asymmetric bind pose.
 template<class Profile>
-void MirrorNative(const Profile &rest,Profile &pose,std::vector<Quat> &rotations,
-                  std::vector<bool> &writes,Quat body,std::vector<bool> *scaleTracks=nullptr,bool enabled=true) {
-  const auto original=pose;const auto q=rotations;const auto w=writes;
-  const auto scales=scaleTracks?*scaleTracks:std::vector<bool>{};
+std::vector<int> BuildMirrorPairs(const Profile &rest) {
   std::vector<int> pairs(rest.bones.size(),-1);
   std::unordered_map<std::string,int> names;
+  names.reserve(rest.bones.size());
   for(size_t i=0;i<rest.bones.size();++i){auto inserted=names.emplace(rest.bones[i].name,int(i));if(!inserted.second)inserted.first->second=-1;}
   for(size_t i=0;i<rest.bones.size();++i) {
     const auto &b=rest.bones[i];int other=-1;
@@ -53,21 +48,46 @@ void MirrorNative(const Profile &rest,Profile &pose,std::vector<Quat> &rotations
     }
     pairs[i]=other;
   }
+  return pairs;
+}
+// Already-retargeted exports carry native local transforms. Transfer each
+// opposite joint's bind-relative delta through its calibrated parent frame.
+// The destination retains its own bone lengths and asymmetric bind pose.
+template<class Profile>
+void MirrorNative(const Profile &rest,Profile &pose,std::vector<Quat> &rotations,
+                  std::vector<bool> &writes,Quat body,std::vector<bool> *scaleTracks=nullptr,bool enabled=true,
+                  const std::vector<int> *cachedPairs=nullptr) {
+  std::vector<int> ownedPairs;
+  const std::vector<int> &pairs=(cachedPairs&&cachedPairs->size()==rest.bones.size())
+      ?*cachedPairs:(ownedPairs=BuildMirrorPairs(rest));
+  const auto w=writes;
+  const auto scales=scaleTracks?*scaleTracks:std::vector<bool>{};
+  if(!enabled) {
+    for(size_t i=0;i<rest.bones.size();++i) {
+      const int j=pairs[i];
+      if(j>=0&&size_t(j)<w.size()){writes[i]=w[i]||w[j];if(scaleTracks)(*scaleTracks)[i]=scales[i]||scales[j];}
+    }
+    return;
+  }
+  std::vector<Vec3> origPos(pose.bones.size()),origScale(pose.bones.size());
+  for(size_t i=0;i<pose.bones.size();++i){origPos[i]=pose.bones[i].localPos;origScale[i]=pose.bones[i].localScale;}
+  const auto q=rotations;
   for(size_t i=0;i<rest.bones.size();++i) {
     const int j=pairs[i];const auto &dst=rest.bones[i];
-    if(!enabled){if(j>=0&&size_t(j)<w.size()){writes[i]=w[i]||w[j];if(scaleTracks)(*scaleTracks)[i]=scales[i]||scales[j];}continue;}
     // An unpaired helper has no safe contralateral target. Leave its bind pose.
     if(j<0||size_t(j)>=q.size()||size_t(j)>=w.size()) {
       rotations[i]=dst.localRot;pose.bones[i].localPos=dst.localPos;pose.bones[i].localScale=dst.localScale;writes[i]=w[i];
       if(scaleTracks)(*scaleTracks)[i]=scales[i];continue;
     }
     const auto &src=rest.bones[j];
-    const Quat from=Conj(body)*(src.parent>=0?rest.bones[src.parent].restRot:Quat{});
-    const Quat to=Conj(body)*(dst.parent>=0?rest.bones[dst.parent].restRot:Quat{});
+    const bool validSrcParent=src.parent>=0&&size_t(src.parent)<rest.bones.size();
+    const bool validDstParent=dst.parent>=0&&size_t(dst.parent)<rest.bones.size();
+    const Quat from=Conj(body)*(validSrcParent?rest.bones[src.parent].restRot:Quat{});
+    const Quat to=Conj(body)*(validDstParent?rest.bones[dst.parent].restRot:Quat{});
     const Quat delta=NormQ(from*q[j]*Conj(src.localRot)*Conj(from));
     rotations[i]=NormQ(Conj(to)*MirrorX(delta)*to*dst.localRot);
-    pose.bones[i].localPos=dst.localPos+Conj(to)*MirrorX(from*(original.bones[j].localPos-src.localPos));
-    const auto a=original.bones[j].localScale,b=src.localScale,c=dst.localScale;
+    pose.bones[i].localPos=dst.localPos+Conj(to)*MirrorX(from*(origPos[j]-src.localPos));
+    const auto a=origScale[j],b=src.localScale,c=dst.localScale;
     // Some hidden accessories legitimately have a zero bind scale. A missing
     // scale axis has no transferable ratio; preserve the destination bind axis.
     auto ratio=[](float value,float base){return std::fabs(base)>1e-6f?value/base:1.f;};

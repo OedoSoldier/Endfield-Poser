@@ -247,8 +247,11 @@ inline MotionClip ReadVmd(Reader &r, const Decoder &decode) {
     throw std::runtime_error("Not a VMD 0002/file motion");
   c.model = r.fixed(old ? 10 : 20, decode);
   auto n = records(111, sizeof(BoneKey));
+  std::unordered_map<std::string, std::vector<BoneKey> *> boneTracks;
   for (uint32_t i = 0; i < n; i++) {
-    const auto &name = trackName(15);
+    auto raw = r.raw(15);
+    auto zero = raw.find('\0');
+    if (zero != raw.npos) raw.resize(zero);
     BoneKey k;
     k.frame = r.read<uint32_t>();
     k.position = r.vec();
@@ -259,18 +262,49 @@ inline MotionClip ReadVmd(Reader &r, const Decoder &decode) {
                      Clamp(uint8_t(curve[j + 4]) / 127.f, 0, 1),
                      Clamp(uint8_t(curve[j + 8]) / 127.f, 0, 1),
                      Clamp(uint8_t(curve[j + 12]) / 127.f, 0, 1)};
-    if (!name.empty())
-      c.bones[name].push_back(k);
+    auto bt = boneTracks.find(raw);
+    std::vector<BoneKey> *dest = nullptr;
+    if (bt != boneTracks.end()) {
+      dest = bt->second;
+    } else {
+      auto it = names.find(raw);
+      if (it == names.end()) {
+        if (names.size() >= 16384) throw std::runtime_error("VMD exceeds 16384 track names");
+        auto decoded = Name(decode(raw, 932));
+        it = names.emplace(raw, std::move(decoded)).first;
+      }
+      dest = it->second.empty() ? nullptr : &c.bones[it->second];
+      boneTracks.emplace(std::move(raw), dest);
+    }
+    if (dest)
+      dest->push_back(k);
   }
   if (r.remaining()) {
     n = records(23, sizeof(MorphKey));
+    std::unordered_map<std::string, std::vector<MorphKey> *> morphTracks;
     for (uint32_t i = 0; i < n; i++) {
-      const auto &name = trackName(15);
+      auto raw = r.raw(15);
+      auto zero = raw.find('\0');
+      if (zero != raw.npos) raw.resize(zero);
       MorphKey k;
       k.frame = r.read<uint32_t>();
       k.weight = Clamp(r.number(), 0, 1);
-      if (!name.empty())
-        c.morphs[name].push_back(k);
+      auto mt = morphTracks.find(raw);
+      std::vector<MorphKey> *dest = nullptr;
+      if (mt != morphTracks.end()) {
+        dest = mt->second;
+      } else {
+        auto it = names.find(raw);
+        if (it == names.end()) {
+          if (names.size() >= 16384) throw std::runtime_error("VMD exceeds 16384 track names");
+          auto decoded = Name(decode(raw, 932));
+          it = names.emplace(raw, std::move(decoded)).first;
+        }
+        dest = it->second.empty() ? nullptr : &c.morphs[it->second];
+        morphTracks.emplace(std::move(raw), dest);
+      }
+      if (dest)
+        dest->push_back(k);
     }
   }
   if (r.remaining()) {

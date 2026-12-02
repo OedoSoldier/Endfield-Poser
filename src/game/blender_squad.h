@@ -52,12 +52,17 @@ static Json SquadScene() {
   if(auto observed=std::atomic_load(&mmd_camera::observed))camera=CameraJson(*observed,g_squad.anchor.origin);
   Json cuts=Json::array();
   if(g_mmd.editedCamera) {
-    for(const auto &f:g_mmd.editedCamera->frames)if(f.camera.cut)cuts.push_back(f.time+g_mmd.cameraSettings.timeOffset);
+    for(const auto &f:g_mmd.editedCamera->frames)if(f.camera.cut) {
+      const double cutTime=f.time+g_mmd.cameraSettings.timeOffset;
+      if(cutTime>0)cuts.push_back(cutTime);
+    }
   } else {
     const auto &keys=MmdCameraKeys();const auto &settings=g_mmd.cameraSettings;
     for(size_t i=1;i<keys.size();++i)if((settings.cutMode==mmd::CameraCutMode::Adjacent&&keys[i].frame-keys[i-1].frame==1)||
-        (settings.cutMode==mmd::CameraCutMode::Manual&&std::find(settings.cutFrames.begin(),settings.cutFrames.end(),keys[i].frame)!=settings.cutFrames.end()))
-      cuts.push_back(keys[i].frame/30.+settings.timeOffset);
+        (settings.cutMode==mmd::CameraCutMode::Manual&&std::find(settings.cutFrames.begin(),settings.cutFrames.end(),keys[i].frame)!=settings.cutFrames.end())) {
+      const double cutTime=keys[i].frame/30.+settings.timeOffset;
+      if(cutTime>0)cuts.push_back(cutTime);
+    }
   }
   for(auto &member:members){member["camera"]=camera;member["initial"]["camera"]=camera;member["camera_cuts"]=cuts;}
   return {{"ok",true},{"protocol",blender_bridge::Protocol},{"mode","squad"},{"session",session},
@@ -103,7 +108,14 @@ static Json SquadBegin() {
       faces.push_back({{"name",c.name},{"label",mmd_face_controls::Label(c.name,c.panel,int(i))},{"panel",c.panel}});initialFaces[c.name]=0.f;}
     if(adoptedMotion) {
       const auto &slot=g_squad.slots[n];auto sampled=slot.edited?slot.edited->sample(savedTimeline.seconds):blender_bridge::Frame{};
-      for(const auto &f:slot.clip.morphs)initialFaces[f.first]=slot.edited&&slot.edited->hasFaces&&!slot.faceOverrides.count(f.first)?sampled.faces.at(f.first):mmd::SampleMorph(f.second,savedTimeline.seconds*30);
+      for(const auto &f:slot.clip.morphs) {
+        if(slot.edited&&slot.edited->hasFaces&&!slot.faceOverrides.count(f.first)) {
+          auto it=sampled.faces.find(f.first);
+          initialFaces[f.first]=it!=sampled.faces.end()?it->second:0.f;
+        } else {
+          initialFaces[f.first]=mmd::SampleMorph(f.second,savedTimeline.seconds*30);
+        }
+      }
     } else if(a.member.animator==g_charAnimator&&s_mmdFaceMode&&s_manualFace.applied)
       for(size_t i=0;i<s_manualFace.controls.size();++i)if(edit.faces.count(s_manualFace.controls[i].name))initialFaces[s_manualFace.controls[i].name]=s_manualFace.weights[i];
     const auto rootQ=Q(GetBoneWorldRot(a.saved.root));
@@ -134,7 +146,14 @@ static Json SquadSample(double seconds) {
       }
       for(const auto &f:edit.faces)faces[f]=0.f;
       const auto &slot=s.slots[n];
-      for(const auto &f:slot.clip.morphs)faces[f.first]=slot.edited&&slot.edited->hasFaces&&!slot.faceOverrides.count(f.first)?a.sample.faces.at(f.first):mmd::SampleMorph(f.second,seconds*30);
+      for(const auto &f:slot.clip.morphs) {
+        if(slot.edited&&slot.edited->hasFaces&&!slot.faceOverrides.count(f.first)) {
+          auto it=a.sample.faces.find(f.first);
+          faces[f.first]=it!=a.sample.faces.end()?it->second:0.f;
+        } else {
+          faces[f.first]=mmd::SampleMorph(f.second,seconds*30);
+        }
+      }
       members.push_back({{"slot",n},{"time",seconds},{"root",V(offsets[n])},{"root_rotation",body?Q(placement.rotation):edit.schema["root_rotation"]},
         {"bones",bones},{"faces",faces},{"visible",mmd::SampleVisibility(slot.clip,seconds*30)},{"camera",nullptr}});
     }

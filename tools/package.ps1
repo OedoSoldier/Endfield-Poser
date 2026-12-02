@@ -96,27 +96,28 @@ try {
     }
     $stage = Join-Path $out ('package-' + [Guid]::NewGuid().ToString('N'))
     $package = Join-Path $stage "Endfield-Poser-v$version"
-    [IO.Directory]::CreateDirectory($package) | Out-Null
-    foreach ($relative in $files.Keys) {
-        $destination = Join-Path $package $relative
-        [IO.Directory]::CreateDirectory((Split-Path -Path $destination -Parent)) | Out-Null
-        [IO.File]::Copy($files[$relative], $destination, $false)
-        if ((Get-PoserResourceHash $destination) -ne $hashes[$relative]) { throw "Copy verification failed: $relative" }
-    }
-    # Keep one release download, with a ready-to-install Blender add-on inside.
-    Add-Type -AssemblyName System.IO.Compression
-    Add-Type -AssemblyName System.IO.Compression.FileSystem
-    $addonArchive = [IO.Compression.ZipFile]::Open((Join-Path $package 'Blender联动插件.zip'), [IO.Compression.ZipArchiveMode]::Create)
     try {
-        foreach ($relative in $files.Keys | Sort-Object) {
-            if (-not $relative.StartsWith('tools\blender\endfield_poser_bridge\')) { continue }
-            $entry = $relative.Substring('tools\blender\'.Length).Replace('\', '/')
-            [IO.Compression.ZipFileExtensions]::CreateEntryFromFile($addonArchive,
-                (Join-Path $package $relative), $entry, [IO.Compression.CompressionLevel]::Optimal) | Out-Null
+        [IO.Directory]::CreateDirectory($package) | Out-Null
+        foreach ($relative in $files.Keys) {
+            $destination = Join-Path $package $relative
+            [IO.Directory]::CreateDirectory((Split-Path -Path $destination -Parent)) | Out-Null
+            [IO.File]::Copy($files[$relative], $destination, $false)
+            if ((Get-PoserResourceHash $destination) -ne $hashes[$relative]) { throw "Copy verification failed: $relative" }
         }
-    } finally { $addonArchive.Dispose() }
-    $utf8 = [Text.UTF8Encoding]::new($false)
-    $instructions = @"
+        # Keep one release download, with a ready-to-install Blender add-on inside.
+        Add-Type -AssemblyName System.IO.Compression
+        Add-Type -AssemblyName System.IO.Compression.FileSystem
+        $addonArchive = [IO.Compression.ZipFile]::Open((Join-Path $package 'Blender联动插件.zip'), [IO.Compression.ZipArchiveMode]::Create)
+        try {
+            foreach ($relative in $files.Keys | Sort-Object) {
+                if (-not $relative.StartsWith('tools\blender\endfield_poser_bridge\')) { continue }
+                $entry = $relative.Substring('tools\blender\'.Length).Replace('\', '/')
+                [IO.Compression.ZipFileExtensions]::CreateEntryFromFile($addonArchive,
+                    (Join-Path $package $relative), $entry, [IO.Compression.CompressionLevel]::Optimal) | Out-Null
+            }
+        } finally { $addonArchive.Dispose() }
+        $utf8 = [Text.UTF8Encoding]::new($false)
+        $instructions = @"
 Endfield Poser $version (Windows x64)
 
 1. 完全退出游戏，将本安装包完整解压到游戏目录之外的文件夹。
@@ -138,26 +139,28 @@ Endfield Poser $version (Windows x64)
 MMD 表情参考自茶叶味香皂的终末地 MMD 模型：https://space.bilibili.com/3546783156276148 。相关素材请遵守原作者的使用规则。
 不得使用本工具制作或传播违反鹰角官方创作限制的产物。使用后果由用户自行承担；作者等在法律允许的范围内免责。完整约定见 docs/user-agreement.md。
 "@
-    [IO.File]::WriteAllText((Join-Path $package '安装说明.txt'), $instructions, [Text.UTF8Encoding]::new($true))
-    $buildInfo = @{ product = 'Endfield Poser'; version = $version; platform = 'Windows x64';
-        face_profiles = $faces.Count; xxmi_bridge = $false; packaged_at = (Get-Date -Format o) }
-    if ((Test-Path -LiteralPath (Join-Path $root '.git')) -and (Get-Command git -ErrorAction SilentlyContinue)) {
-        $commit = & git -C $root rev-parse HEAD
-        if ($LASTEXITCODE -ne 0) { throw 'Cannot read source commit.' }
-        $changes = @(& git -C $root status --porcelain)
-        if ($LASTEXITCODE -ne 0) { throw 'Cannot read source status.' }
-        $buildInfo.source_commit = $commit.Trim()
-        $buildInfo.source_dirty = $changes.Count -gt 0
+        [IO.File]::WriteAllText((Join-Path $package '安装说明.txt'), $instructions, [Text.UTF8Encoding]::new($true))
+        $buildInfo = @{ product = 'Endfield Poser'; version = $version; platform = 'Windows x64';
+            face_profiles = $faces.Count; xxmi_bridge = $false; packaged_at = (Get-Date -Format o) }
+        if ((Test-Path -LiteralPath (Join-Path $root '.git')) -and (Get-Command git -ErrorAction SilentlyContinue)) {
+            $commit = & git -C $root rev-parse HEAD
+            if ($LASTEXITCODE -ne 0) { throw 'Cannot read source commit.' }
+            $changes = @(& git -C $root status --porcelain)
+            if ($LASTEXITCODE -ne 0) { throw 'Cannot read source status.' }
+            $buildInfo.source_commit = $commit.Trim()
+            $buildInfo.source_dirty = $changes.Count -gt 0
+        }
+        [IO.File]::WriteAllText((Join-Path $package 'BUILD-INFO.json'), ($buildInfo | ConvertTo-Json), $utf8)
+        $lines = @(Get-ChildItem -LiteralPath $package -File -Recurse | Sort-Object FullName | ForEach-Object {
+            (Get-PoserResourceHash $_.FullName) + '  ' + $_.FullName.Substring($package.Length + 1).Replace('\', '/')
+        })
+        [IO.File]::WriteAllText((Join-Path $package 'FILE-SHA256SUMS.txt'), (($lines -join "`n") + "`n"), $utf8)
+        [IO.Compression.ZipFile]::CreateFromDirectory($stage, $archive)
+        [IO.File]::WriteAllText(($archive + '.sha256'),
+            ((Get-PoserResourceHash $archive) + '  ' + [IO.Path]::GetFileName($archive) + "`n"), $utf8)
+    } finally {
+        if (Test-Path -LiteralPath $stage) { Remove-Item -LiteralPath $stage -Recurse -Force -ErrorAction SilentlyContinue }
     }
-    [IO.File]::WriteAllText((Join-Path $package 'BUILD-INFO.json'), ($buildInfo | ConvertTo-Json), $utf8)
-    $lines = @(Get-ChildItem -LiteralPath $package -File -Recurse | Sort-Object FullName | ForEach-Object {
-        (Get-PoserResourceHash $_.FullName) + '  ' + $_.FullName.Substring($package.Length + 1).Replace('\', '/')
-    })
-    [IO.File]::WriteAllText((Join-Path $package 'FILE-SHA256SUMS.txt'), (($lines -join "`n") + "`n"), $utf8)
-    Add-Type -AssemblyName System.IO.Compression.FileSystem
-    [IO.Compression.ZipFile]::CreateFromDirectory($stage, $archive)
-    [IO.File]::WriteAllText(($archive + '.sha256'),
-        ((Get-PoserResourceHash $archive) + '  ' + [IO.Path]::GetFileName($archive) + "`n"), $utf8)
     Write-Host "打包完成：$archive"
     Write-Host "包含 $($faces.Count) 份角色表情校准。安装时自动复制；用户设置不打包。"
 } catch {

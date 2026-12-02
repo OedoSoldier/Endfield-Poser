@@ -24,16 +24,24 @@ template<class ReferenceFace> static bool ClothBoneLayerSurface(const ClothBoneR
       size_t(chunk.count)!=mapping.size() || s.registeredFaces.empty() || s.registeredFaces.size()>out.faces.size())return false;
   Surface result{};result.team=s.team[1];result.start=chunk.start;result.count=chunk.count;
   result.faceCount=int(s.registeredFaces.size());
-  std::vector<int> unique=mapping;std::sort(unique.begin(),unique.end());
-  if(unique.front()<0 || std::adjacent_find(unique.begin(),unique.end())!=unique.end())return false;
+  std::array<std::pair<int,int>,ClothBoneMaxParticles> index{};
+  const size_t nVertices=mapping.size();
+  for(size_t i=0;i<nVertices;++i) {
+    if(mapping[i]<0)return false;
+    index[i]={mapping[i],int(i)};
+  }
+  const auto indexEnd=index.begin()+nVertices;
+  std::sort(index.begin(),indexEnd,[](const std::pair<int,int> &a,const std::pair<int,int> &b){return a.first<b.first;});
+  for(size_t i=1;i<nVertices;++i)if(index[i-1].first==index[i].first)return false;
   for(size_t n=0;n<s.registeredFaces.size();++n) {
     auto asset=s.registeredFaces[n];std::sort(asset.begin(),asset.end());
     const auto ref=std::lower_bound(reference,reference+count,asset,[](const ReferenceFace &f,const std::array<int,3>&ids){return f.ids<ids;});
     if(ref==reference+count || ref->ids!=asset)return false;
     auto &f=result.faces[n];
     for(int k=0;k<3;++k) {
-      const auto found=std::find(mapping.begin(),mapping.end(),asset[k]);
-      if(found==mapping.end())return false;f.ids[k]=chunk.start+int(found-mapping.begin());
+      const auto found=std::lower_bound(index.begin(),indexEnd,asset[k],[](const std::pair<int,int> &p,int id){return p.first<id;});
+      if(found==indexEnd || found->first!=asset[k])return false;
+      f.ids[k]=chunk.start+found->second;
     }
     f.outside=ref->outside*Parity(f.ids);std::sort(f.ids.begin(),f.ids.end());
   }
@@ -62,7 +70,17 @@ static bool ClothBoneLayerPrepare(ClothBoneRuntime &s) {
   void *manager=CollisionGc(s.local.contactManager);eiem_cloth_contact_job::Container current{};
   if(!manager || !ClothField(manager,"pointTriangleContactList",
       "Unity.Collections.NativeList<BeyondDynamicBone.SelfCollisionConstraint.PointTriangleContact>",current) || current.data!=policy.list)return false;
-  if(generated) {
+  eiem_cloth_layer::Policy before{};eiem_cloth_layer::Counts counts{};
+  s_clothLayerGate.Snapshot(before,counts);
+  const bool cached=before.ticket==policy.ticket && before.list==policy.list &&
+      !before.inner.pointsOnly && !before.outer.pointsOnly &&
+      before.inner.team==s.team[1] && before.inner.start==chunks[0].start && before.inner.count==chunks[0].count &&
+      before.inner.faceCount==int(s.registeredFaces.size()) &&
+      before.outer.team==p.team[1] && before.outer.start==chunks[1].start && before.outer.count==chunks[1].count &&
+      before.outer.faceCount==int(p.registeredFaces.size());
+  if(cached) {
+    policy.inner=before.inner;policy.outer=before.outer;
+  } else if(generated) {
     if(!ClothBoneLayerSurface(s,chunks[0],s.local.recipe->layerFaces,size_t(s.local.recipe->layerFaceCount),policy.inner)||
         !ClothBoneLayerSurface(p,chunks[1],p.local.recipe->layerFaces,size_t(p.local.recipe->layerFaceCount),policy.outer))return false;
   } else if(!ClothBoneLayerSurface(s,chunks[0],ClothLayerInnerFaces,std::size(ClothLayerInnerFaces),policy.inner)||
@@ -70,8 +88,6 @@ static bool ClothBoneLayerPrepare(ClothBoneRuntime &s) {
   eiem_cloth_rebuild::Identity after[2]{};uint64_t afterFlags[2]{};
   if(!ClothBoneContactPairIdentity(s,after,afterFlags) || !(identity[0]==after[0]) || !(identity[1]==after[1]) ||
       !(policy.ticket==ClothBoneLayerTicket(s,p)))return false;
-  eiem_cloth_layer::Policy before{};eiem_cloth_layer::Counts counts{};
-  s_clothLayerGate.Snapshot(before,counts);
   if(!s_clothLayerGate.Publish(policy))return false;
   if(!(before.ticket==policy.ticket))
     Log("[CLOTH-LAYER-ORDER] stage=armed generation=%llu command=%u innerTeam=%d outerTeam=%d faces=%d/%d rule=inner-inside-outer solverPointTriangleSign=asset-oriented sourceContactUnchanged=1 edgeContactsUnchanged=1 bodyColliderInflation=0 visualVerified=0",

@@ -629,13 +629,15 @@ static void ClothSurfaceBeforeTeam(void *self, void *caller) {
     __finally { s_clothSurfaceAtBoundary = false; }
   } __except (EXCEPTION_EXECUTE_HANDLER) {
     ClothAttachmentRelease();
+    ClothCalfContactsRelease();
+    ClothSiEnvelopeRelease();
     ClothBoneRelease("lifetime-boundary-native-exception");
   }
 }
 static void __fastcall ClothSurfaceNativeTeamUpdate(void *self, void *method) {
   void *caller=_ReturnAddress();
   if(ClothOnMainThread() && s_clothInputUpdateDepth==1)for(unsigned actor=0;actor<ClothActorCount;++actor) {
-    if(!s_clothActors.values[actor])continue;
+    if(!s_clothActors.TryAt(actor))continue;
     ClothActorScope scope(actor);ClothSurfaceBeforeTeam(self,caller);
   }
   s_clothSurfaceOriginalTeamUpdate(self, method);
@@ -659,7 +661,7 @@ static ClothInputJobHandle *__fastcall ClothInputNativeValid(ClothInputJobHandle
     void *self, const ClothInputJobHandle *dependency, void *method) {
   void *caller=_ReturnAddress();
   if(ClothOnMainThread() && s_clothInputUpdateDepth==1)for(unsigned actor=0;actor<ClothActorCount;++actor) {
-    if(!s_clothActors.values[actor])continue;
+    if(!s_clothActors.TryAt(actor))continue;
     ClothActorScope scope(actor);ClothInputCompleted(self,caller);
   }
   return s_clothInputOriginalValid(result, self, dependency, method);

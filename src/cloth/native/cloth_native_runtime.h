@@ -242,11 +242,11 @@ static const char *SurfaceBundleRegistryAcquire(void *cls, uint32_t &handle, siz
     for (void *it = nullptr, *m = nullptr; (m = il2cpp_class_get_methods(cls,&it));) {
       if (strcmp(il2cpp_method_get_name(m),"GetAllLoadedAssetBundles")) continue;
       auto type = il2cpp_method_get_return_type(m);
-      const char *actual = type ? il2cpp_type_get_name(type) : nullptr;
+      const char *actual = (type && il2cpp_type_get_name) ? il2cpp_type_get_name(type) : nullptr;
       uint32_t impl = 0;
       Log("[CLOTH-SURFACE-INPUT-REGISTRY] methodMismatch=1 return=%s args=%u flags=%u",
           actual ? actual : "null",il2cpp_method_get_param_count(m),s_clothMethodFlags(m,&impl));
-      if (actual) s_clothFreeName(const_cast<char *>(actual));
+      if (actual && s_clothFreeName) s_clothFreeName(const_cast<char *>(actual));
     }
     return "private-input-registry-signature-unavailable";
   }
@@ -257,9 +257,9 @@ static const char *SurfaceBundleRegistryAcquire(void *cls, uint32_t &handle, siz
   if (!hold) return "private-input-registry-protection-failed";
   auto type = il2cpp_class_get_type(il2cpp_object_get_class(array));
   if (!ClothTypeIs(type,"UnityEngine.AssetBundle[]")) {
-    const char *actual = type ? il2cpp_type_get_name(type) : nullptr;
+    const char *actual = (type && il2cpp_type_get_name) ? il2cpp_type_get_name(type) : nullptr;
     Log("[CLOTH-SURFACE-INPUT-REGISTRY] arrayTypeMismatch=1 actual=%s",actual ? actual : "null");
-    if (actual) s_clothFreeName(const_cast<char *>(actual));
+    if (actual && s_clothFreeName) s_clothFreeName(const_cast<char *>(actual));
     il2cpp_gchandle_free(hold);
     return "private-input-registry-result-not-bundle-array";
   }

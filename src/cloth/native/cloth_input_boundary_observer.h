@@ -14,9 +14,17 @@ static void *__fastcall ClothInputNativeGetBone(void *method) {
       caller==s_clothInputBoneCallsite)s_clothInputBoundaryContext.RecordBone(result);
   return result;
 }
+template<class Bank>
+static auto ClothInputActorSlotPresent(const Bank &bank,unsigned actor,int) -> decltype(bool(bank.TryAt(actor))) {
+  return bank.TryAt(actor)!=nullptr;
+}
+template<class Bank>
+static bool ClothInputActorSlotPresent(const Bank &bank,unsigned actor,long) {
+  return bank.values[actor]!=nullptr;
+}
 static __declspec(noinline) void ClothInputObserveTeamActors(void *manager,void *caller) {
   for(unsigned actor=0;actor<ClothActorCount;++actor) {
-    if(!s_clothActors.values[actor])continue;
+    if(!ClothInputActorSlotPresent(s_clothActors,actor,0))continue;
     ClothActorScope scope(actor);ClothInputCompleted(manager,caller);
   }
 }

@@ -156,13 +156,6 @@ inline bool PrebuildReferenceScale(const OutputMatrix &cachedInverse,
   for(int axis=0;axis<3;++axis){double length2=0;for(int k=0;k<3;++k)length2+=bone.v[axis*4+k]*bone.v[axis*4+k];out[axis]=std::sqrt(length2)/factor;}
   return PositiveAxes(out[0],out[1],out[2]);
 }
-inline bool ParentReference(const ReferencePose &local,const OutputMatrix &parent,
-    const double parentRotation[4],ReferencePose &out) {
-  if(!UniformPositive(parent) || !UnitQuaternion(local.q) || !UnitQuaternion(parentRotation) ||
-      !OutputPoint(parent,local.p,out.p)) return false;
-  MultiplyQuaternion(parentRotation,local.q,out.q);
-  return UnitQuaternion(out.q);
-}
 inline bool SameReference(const ReferencePose &a,const ReferencePose &b,double tolerance=.00001) {
   if(!UnitQuaternion(a.q) || !UnitQuaternion(b.q)) return false;
   for(int k=0;k<3;++k) if(!std::isfinite(a.p[k]) || !std::isfinite(b.p[k]) ||
@@ -227,6 +220,4 @@ inline bool ConnectedStrip(const std::vector<std::array<int,2>> &labels,
   }
   return true;
 }
-inline bool OpenStrip(const std::vector<std::array<int,2>> &labels,
-    const std::vector<std::array<int,3>> &faces) { return ConnectedStrip(labels,faces,6,4,false); }
 }

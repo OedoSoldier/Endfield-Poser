@@ -7,6 +7,7 @@
 //
 // 单一 TU（poser.cpp）设计：全部 static 全局在该 TU 内共享。
 
+#include <cmath>
 #include <cstdio>
 #include <cstring>
 #include <string>
@@ -27,6 +28,8 @@ static std::vector<BlendShapeSlot> s_blendShapes;
 
 // 写单个 BlendShape 权重（冻结态下直接生效）
 static void SetBlendShapeWeight(BlendShapeSlot &s, float v) {
+  if (!std::isfinite(v))
+    v = 0.0f;
   if (v < 0.0f)
     v = 0.0f;
   if (v > 100.0f)
@@ -71,7 +74,7 @@ static void WalkForBlendShapes(void *t, int depth) {
             if (mesh) {
               void *cntBoxed = Invoke(g_mesh_get_blendShapeCount, mesh);
               int bsCount = cntBoxed ? *(int *)((char *)cntBoxed + 16) : 0;
-              if (bsCount > 0) {
+              if (bsCount > 0 && bsCount <= 4096) {
                 char meshName[128] = "?";
                 GetBoneName(t, meshName, sizeof(meshName));
                 for (int i = 0; i < bsCount; i++) {
@@ -110,6 +113,8 @@ static void WalkForBlendShapes(void *t, int depth) {
   __try {
     void *cntBoxed = Invoke(g_transform_get_childCount, t);
     int cnt = cntBoxed ? *(int *)((char *)cntBoxed + 16) : 0;
+    if (cnt > 4096)
+      cnt = 4096;
     for (int i = 0; i < cnt; i++) {
       void *params[] = {&i};
       void *child = Invoke(g_transform_GetChild, t, params);

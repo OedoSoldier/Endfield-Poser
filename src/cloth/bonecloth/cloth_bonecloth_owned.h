@@ -132,7 +132,7 @@ static bool ClothBoneOwnedConstruct() {
   if(!go||!label)return false;
   const bool constructed=ClothInvoke(ClothMethod(g_gameObjectClass,".ctor","System.Void","System.String"),go,args,unused);
   s.owned.gameObject=ClothProtect(go);s.lease=s.owned.gameObject.handle!=0;
-  if(!s.lease){void *destroyArgs[]{go};ClothInvoke(ClothMethod(SurfaceClass("UnityEngine","Object"),"Destroy","System.Void","UnityEngine.Object",true),nullptr,destroyArgs,unused);return false;}
+  if(!s.lease){if(constructed){void *destroyArgs[]{go};ClothInvoke(ClothMethod(SurfaceClass("UnityEngine","Object"),"Destroy","System.Void","UnityEngine.Object",true),nullptr,destroyArgs,unused);}return false;}
   bool off=false;if(!constructed||!SurfaceCall(go,"SetActive","System.Boolean",&off))return false;
   auto transform=CollisionTransform(go);s.transform=ClothProtect(transform);if(!s.transform.handle)return false;
   if(!ClothRegisterOwnedRoot(s.transform))return false;

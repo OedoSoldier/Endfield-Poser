@@ -180,7 +180,7 @@ static const char *ClothBoneSourceLabel(const ClothBoneProfile *p) {
 }
 static int ClothBoneAppliedKind(const ClothBoneRuntime &s,const eiem_cloth::Owner &owner) {
   if(!s.profile||!(s.owner==owner)||!s.pending||!s.lease||s.failed||s.stopRequested||s.tx.cancelled||
-      s.local.cleanup||s.supportCleanup||s.tx.phase!=eiem_cloth_rebuild::Phase::Active||s.team[1]<=0||
+      s.local.cleanup||s.supportCleanup||s.calfCleanup||s.tx.phase!=eiem_cloth_rebuild::Phase::Active||s.team[1]<=0||
       (s.local.requested&&!s.local.published))return 0;
   return ClothBoneSourceKind(s.profile);
 }
@@ -1677,8 +1677,8 @@ static eiem_cloth_rebuild::BatchNodes ClothBoneBatchNodes() {
   for(int n=0;n<s_clothBoneCount;++n) {
     const auto &s=s_clothBoneSlots[n];
     nodes[n]={s.dependencies,s.pending,s.lease,s.tx.phase==eiem_cloth_rebuild::Phase::Active,
-        s.teamModeConfirmed,s.stopRequested||s.tx.cancelled||s.local.cleanup||s.supportCleanup,s.failed};
-    nodes[n].resourcesOnly=(s.local.cleanup||s.supportCleanup) && (!s.tx.lease||s.supportOwnerDrained) &&
+        s.teamModeConfirmed,s.stopRequested||s.tx.cancelled||s.local.cleanup||s.supportCleanup||s.calfCleanup,s.failed};
+    nodes[n].resourcesOnly=(s.local.cleanup||s.supportCleanup||s.calfCleanup) && (!s.tx.lease||s.supportOwnerDrained) &&
         s.referenceRestored && !s.local.publishAttempted &&
         (!s.lease || s.tx.phase==eiem_cloth_rebuild::Phase::Complete || s.supportOwnerDrained);
   }
@@ -2068,7 +2068,7 @@ static void ClothBoneBatchBoundaryImpl() {
   nodes=ClothBoneBatchNodes();const int selected=BatchSelectMutation(nodes,s_clothBoneCount,s_clothBoneMutating);
   if(selected>=0) {
     s_clothBoneMutating=selected;
-    if(s_clothBoneSlots[selected].local.cleanup || s_clothBoneSlots[selected].supportCleanup)
+    if(s_clothBoneSlots[selected].local.cleanup || s_clothBoneSlots[selected].supportCleanup || s_clothBoneSlots[selected].calfCleanup)
       ClothBoneInSlot(selected,ClothBoneBoundaryOne);
     else if(!s_clothBoneSlots[selected].lease && nodes[selected].cancelling)
       ClothBoneInSlot(selected,[] { ClothBoneReleaseOne("dependency-ended-before-build-original-unchanged"); });

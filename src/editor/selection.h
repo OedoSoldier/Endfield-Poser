@@ -65,14 +65,14 @@ static bool SelectBoneByName(const char *name) {
     return false;
   for (int i = 0; i < s_humanBoneCount; i++) {
     if (strcmp(s_humanBones[i].name, name) == 0) {
-      g_selectedBone = i;
+      SelectTransform(s_humanBones[i].transform, s_humanBones[i].name);
       return true;
     }
   }
   for (int i = 0; i < s_humanBoneCount; i++) {
     const char *hn = HumanBoneName(s_humanBones[i].humanBone);
     if (hn && strcmp(hn, name) == 0) {
-      g_selectedBone = i;
+      SelectTransform(s_humanBones[i].transform, s_humanBones[i].name);
       return true;
     }
   }

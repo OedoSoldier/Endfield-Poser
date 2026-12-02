@@ -64,24 +64,6 @@ inline double SegmentDistance(V p, V a, V b) {
   double t = dd > 1e-12 ? std::clamp(Dot(p - a, d) / dd, 0.0, 1.0) : 0;
   return Length(p - (a + d * t));
 }
-inline int HipEnd(const Capsule &c, V hip, V knee) {
-  if (!c.valid || !Finite(hip) || !Finite(knee))
-    return -1;
-  const double len = Length(knee - hip), span = Length(c.b - c.a);
-  if (len < .05 || len > 2 || span < .01 ||
-      std::abs(Dot(c.b - c.a, knee - hip)) / (span * len) < .8)
-    return -1;
-  if (SegmentDistance(c.a, hip, knee) > len * .6 || SegmentDistance(c.b, hip, knee) > len * .6)
-    return -1;
-  double a = Length(c.a - hip), b = Length(c.b - hip);
-  return std::abs(a - b) < len * .1 ? -1 : (a < b ? 0 : 1);
-}
-inline double HipRadius(double original, double margin, double worldScale) {
-  if (!std::isfinite(original) || original <= 0 || !std::isfinite(margin) || margin < 0 ||
-      !std::isfinite(worldScale) || worldScale <= 0)
-    return original;
-  return original + (std::min)({margin / worldScale, original * .25, .03 / worldScale});
-}
 enum class Kind { Unknown, MeshCloth, BoneCloth, BoneSpring };
 inline const char *Policy(Kind kind, bool edgesKnown, bool edges, bool collisionBonesKnown,
                           int collisionBones) {
@@ -97,51 +79,4 @@ inline const char *Policy(Kind kind, bool edgesKnown, bool edges, bool collision
                                 : "no-proxy-edges-no-edge-request");
   return "unknown-cloth-type-no-contact-policy-write";
 }
-enum class LeasePhase { Empty, Registering, Registered, Removing, Quarantined, Destroyable };
-struct LeasePolicy {
-  LeasePhase phase = LeasePhase::Empty;
-  uint64_t started = 0;
-  int lastFrame = -1;
-  unsigned reads = 0;
-  void Begin(uint64_t now) {
-    phase = LeasePhase::Registering;
-    started = now;
-    lastFrame = -1;
-    reads = 0;
-  }
-  void Cancel(uint64_t now) {
-    if (phase != LeasePhase::Empty && phase != LeasePhase::Removing &&
-        phase != LeasePhase::Quarantined && phase != LeasePhase::Destroyable) {
-      phase = LeasePhase::Removing;
-      started = now;
-      reads = 0;
-      lastFrame = -1;
-    }
-  }
-  void Observe(uint64_t now, int frame, bool known, bool serialized, bool process, bool team,
-               bool anyTeam, bool verifiedRetiredOwnerTeam = false) {
-    if (frame == lastFrame)
-      return;
-    lastFrame = frame;
-    if (phase == LeasePhase::Registering || phase == LeasePhase::Registered) {
-      if (known && serialized && process && team) {
-        if (++reads >= 2)
-          phase = LeasePhase::Registered;
-      } else {
-        reads = 0;
-        if (phase == LeasePhase::Registered || now - started >= 8000)
-          Cancel(now);
-      }
-    } else if (phase == LeasePhase::Removing) {
-      if (known && !serialized && !process && (!anyTeam || verifiedRetiredOwnerTeam)) {
-        if (++reads >= 2)
-          phase = LeasePhase::Destroyable;
-      } else {
-        reads = 0;
-        if (now - started >= 8000)
-          phase = LeasePhase::Quarantined;
-      }
-    }
-  }
-};
 }

@@ -100,6 +100,17 @@ struct Request {
     out.resize(size_t(bytes));Require(mmd_api::Copy(data,out.data(),out.size()),"Cannot copy asynchronous capture pixels");
     pending=false;return true;
   }
-  bool drain() {if(!finished())return false;pending=false;return true;}
+  bool drain() {
+    if(!pending)return true;
+    if(RuntimeClosing()){pending=false;return true;}
+    bool done=false,error=false;
+    if(!mmd_api::Value(api.done,&value,done)||!mmd_api::Value(api.error,&value,error)) {
+      pending=false;
+      return true;
+    }
+    if(!done&&!error)return false;
+    pending=false;
+    return true;
+  }
 };
 }

@@ -21,7 +21,7 @@ static std::atomic<bool> externalOwner{false}; // Recorder leases the extraction
 static std::atomic<bool> requestedFollowAA{true};
 static std::atomic<double> requestedAt{0};
 static std::shared_ptr<const std::string> message=std::make_shared<const std::string>(u8"保存当前角色的透明 PNG（实验功能）");
-static std::future<std::string> writer;
+static auto &writer = *new std::future<std::string>;
 inline void Status(std::string text) {std::atomic_store(&message,std::make_shared<const std::string>(std::move(text)));}
 inline std::string Status() {return *std::atomic_load(&message);}
 inline std::wstring Directory() {return PoserFilePath(L"screenshots");}

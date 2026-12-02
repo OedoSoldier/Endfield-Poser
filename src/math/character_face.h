@@ -132,6 +132,9 @@ struct Binding {
   float handedness=1;
   std::vector<int> slots;
   std::vector<bool> usable;
+  std::vector<bool> boneIsTongue;
+  std::vector<bool> morphHasTongue;
+  bool anyScaledTongue=false;
   face_mixing::Pose neutral;
 };
 inline Binding Bind(const Profile &p,const std::string &model,
@@ -197,11 +200,20 @@ inline Binding Bind(const Profile &p,const std::string &model,
     }
     scaleMatches[i]=match;
   }
+  b.boneIsTongue.assign(p.bones.size(),false);
+  for(int i=0;i<int(p.bones.size());++i)b.boneIsTongue[i]=p.bones[i].name.find("tongue")==0;
+  b.morphHasTongue.assign(p.morphs.size(),false);
+  b.anyScaledTongue=false;
   for(int i=0;i<int(p.morphs.size());++i) {
     bool usable=p.morphs[i].supported;
-    for(const auto &d:p.morphs[i].deltas)
+    bool hasTongue=false,scaledTongue=false;
+    for(const auto &d:p.morphs[i].deltas) {
       if(b.slots[d.bone]<0||(Len(d.scale)>1e-8f&&!scaleMatches[d.bone]))usable=false;
+      if(b.boneIsTongue[d.bone]){hasTongue=true;scaledTongue|=Len(d.scale)>1e-8f;}
+    }
     b.usable[i]=usable;b.usableCount+=usable;
+    b.morphHasTongue[i]=hasTongue;
+    if(usable&&scaledTongue)b.anyScaledTongue=true;
   }
   b.ready=b.usableCount>0;b.status=b.ready?u8"角色专属映射已就绪":u8"该模型没有可用的骨骼表情校准";
   return b;
@@ -210,22 +222,34 @@ inline bool Evaluate(const Profile &p,const Binding &b,const face_mixing::Hierar
                      const std::array<float,MaxMorphs> &weights,float strength,face_mixing::Pose &out) {
   if(!b.ready||!h.ready)return false;
   std::array<Vec3,face_geometry::MaxBones> move{},turn{},scale{};
+  const float clampedStrength=face_geometry::Clamp(strength,0,4);
+  const bool hasTongueCache=b.boneIsTongue.size()==p.bones.size()&&b.morphHasTongue.size()==p.morphs.size();
   // Tongue shapes describe alternatives of one deforming surface. Summing
   // two full shrink/roll poses can invert that surface; budget this chain only,
   // leaving the same expressions' lip, eye and eyebrow motion independent.
-  bool scaledTongue=false;float tongueWeight=0;
-  for(int i=0;i<int(p.morphs.size());++i)if(b.usable[i]) {
-    bool tongue=false;
-    for(const auto &d:p.morphs[i].deltas)if(p.bones[d.bone].name.find("tongue")==0) {
-      tongue=true;scaledTongue|=Len(d.scale)>1e-8f;
+  bool scaledTongue=hasTongueCache?b.anyScaledTongue:false;
+  float tongueWeight=0;
+  if(hasTongueCache) {
+    if(scaledTongue) {
+      for(int i=0;i<int(p.morphs.size());++i)if(b.usable[i]&&b.morphHasTongue[i])
+        tongueWeight+=face_geometry::Clamp(weights[i],0,1)*clampedStrength;
     }
-    if(tongue)tongueWeight+=face_geometry::Clamp(weights[i],0,1)*face_geometry::Clamp(strength,0,4);
+  } else {
+    for(int i=0;i<int(p.morphs.size());++i)if(b.usable[i]) {
+      bool tongue=false;
+      for(const auto &d:p.morphs[i].deltas)if(p.bones[d.bone].name.find("tongue")==0) {
+        tongue=true;scaledTongue|=Len(d.scale)>1e-8f;
+      }
+      if(tongue)tongueWeight+=face_geometry::Clamp(weights[i],0,1)*clampedStrength;
+    }
   }
   float tongueGain=scaledTongue?1.f/(std::max)(1.f,tongueWeight):1.f;
   for(int i=0;i<int(p.morphs.size());++i)if(b.usable[i]) {
-    float w=face_geometry::Clamp(weights[i],0,1)*face_geometry::Clamp(strength,0,4);
+    float w=face_geometry::Clamp(weights[i],0,1)*clampedStrength;
     if(w==0)continue;
-    for(const auto &d:p.morphs[i].deltas){int slot=b.slots[d.bone];float amount=w*(p.bones[d.bone].name.find("tongue")==0?tongueGain:1.f);
+    for(const auto &d:p.morphs[i].deltas){int slot=b.slots[d.bone];
+      const bool isTongue=hasTongueCache?b.boneIsTongue[d.bone]:(p.bones[d.bone].name.find("tongue")==0);
+      float amount=w*(isTongue?tongueGain:1.f);
       move[slot]=move[slot]+d.position*amount;turn[slot]=turn[slot]+d.rotation*amount;scale[slot]=scale[slot]+d.scale*amount;}
   }
   face_mixing::Pose desired=b.neutral;
@@ -238,14 +262,33 @@ inline bool Evaluate(const Profile &p,const Binding &b,const face_mixing::Hierar
   }
   // Reconstruct locals in the actual target hierarchy. Unmatched children keep
   // their local neutral pose and inherit their real parent's motion.
-  std::array<mmd::Matrix,face_geometry::MaxBones> matrices;
+  std::array<mmd::Matrix,face_geometry::MaxBones> matrices,parentInverses;
+  std::array<bool,face_geometry::MaxBones> parentInverseValid{};
   std::array<Quat,face_geometry::MaxBones> rotations;
+  bool hasExtInverse=false;
+  mmd::Matrix lastExt{},lastExtInverse{};
   out=h.rest;
   for(int n=0;n<h.count;++n) {
     int i=h.order[n],parent=h.parent[i];const auto &matrix=parent>=0?matrices[parent]:h.external[i];
     Quat rotation=parent>=0?rotations[parent]:h.externalRotation[i];
     if(controlled[i]) {
-      mmd::Matrix inverse;if(!mmd::Inverse(matrix,inverse))return false;
+      const mmd::Matrix *invPtr=nullptr;
+      if(parent>=0) {
+        if(!parentInverseValid[parent]) {
+          if(!mmd::Inverse(matrices[parent],parentInverses[parent]))return false;
+          parentInverseValid[parent]=true;
+        }
+        invPtr=&parentInverses[parent];
+      } else {
+        bool same=hasExtInverse;
+        if(same)for(int k=0;k<16;++k)if(matrix.m[k]!=lastExt.m[k]){same=false;break;}
+        if(!same) {
+          if(!mmd::Inverse(matrix,lastExtInverse))return false;
+          lastExt=matrix;hasExtInverse=true;
+        }
+        invPtr=&lastExtInverse;
+      }
+      const auto &inverse=*invPtr;
       out[i].position=face_geometry::Vector(inverse,desired[i].position)+inverse.position();
       out[i].rotation=NormQ(Conj(rotation)*desired[i].rotation);
       out[i].scale=face_native::BoundedScale(Vec3{1,1,1}+scale[i]);

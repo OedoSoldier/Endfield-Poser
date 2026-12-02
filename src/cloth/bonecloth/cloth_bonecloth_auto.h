@@ -179,8 +179,7 @@ static int ClothAutoPrepare(const std::set<int> &reserved,const std::vector<cons
     Log("[CLOTH-AUTO] stage=capture ok=%d mainThreadMs=%.3f components=%zu renderers=%zu",captured,frequency.QuadPart?1000.*double(end.QuadPart-start.QuadPart)/frequency.QuadPart:0.,job->query.cloths.size(),job->query.renderers.size());
     Log("[CLOTH-AUTO] sourceLocator=%s modelPath=%s",job->query.modelPath.empty()?"full-binding-search":"owner-model-component",job->query.modelPath.empty()?"unavailable":job->query.modelPath.c_str());
     if(!captured){s_clothAutoNoRenderableSources=!strcmp(captureIssue,"owner-renderers-empty");ClothAutoClearSources();Log("[CLOTH-AUTO] stage=capture reason=%s authoredPreserved=1 completeEmpty=%d",captureIssue,int(s_clothAutoNoRenderableSources));return 1;}
-    if(job->query.renderers.empty())return 1;
-    if(!ClothOwns(state.owner)||state.stopRequested)return 1;
+    if(job->query.renderers.empty()||!ClothOwns(state.owner)||state.stopRequested){ClothAutoClearSources();return 1;}
     if(!StartJob(job)){ClothAutoClearSources();Log("[CLOTH-AUTO] stage=prepare reason=worker-start-failed win32=%lu",GetLastError());return 1;}
     s_clothAutoJob=std::move(job);s_clothAutoLease.reset();ClothBoneNote("reading-current-outfit-source-original-simulation-retained");
     Log("[CLOTH-AUTO] stage=start session=%llu generation=%llu command=%u components=%zu renderers=%zu workerUnityCalls=0 singleDLL=1",

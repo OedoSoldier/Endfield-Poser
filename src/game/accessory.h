@@ -214,8 +214,10 @@ static void CollectPhysicsComponents(AccessoryBone &b) {
     void *arr = Invoke(g_gameObject_GetComponents, go, args);
     if (!arr)
       return;
-    int cnt = *(int *)((char *)arr + 24);
-    void **data = (void **)((char *)arr + 32);
+    int cnt = *(int *)((char *)arr + IL2CPP_ARRAY_LEN);
+    if (cnt > 4096)
+      cnt = 4096;
+    void **data = (void **)((char *)arr + IL2CPP_ARRAY_DATA);
     for (int i = 0; i < cnt; i++)
       if (data[i] && IsPhysicsComponent(data[i]))
         b.physicsComps.push_back(data[i]);
@@ -239,6 +241,8 @@ static void WalkTransforms(void *t, int parentIdx, int depth) {
   __try {
     void *cntBoxed = Invoke(g_transform_get_childCount, t);
     int cnt = cntBoxed ? *(int *)((char *)cntBoxed + 16) : 0;
+    if (cnt > 4096)
+      cnt = 4096;
     for (int i = 0; i < cnt; i++) {
       void *params[] = {&i};
       void *child = Invoke(g_transform_GetChild, t, params);

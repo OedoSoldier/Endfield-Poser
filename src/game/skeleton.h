@@ -220,13 +220,6 @@ static void SetBoneWorldDelta(void *t, Quat d) {
   SetBoneLocalRot(t, NormQ(localDelta * curLocal));
 }
 
-static Vec3 RotateVec(Quat q, Vec3 v) {
-  Quat p{v.x, v.y, v.z, 0};
-  Quat qc = Conj(q);
-  Quat r = q * p * qc;
-  return {r.x, r.y, r.z};
-}
-
 // 真正的 T-pose：所有骨 localRotation 归零 + 四肢沿世界轴摆直 + 脊柱朝上。
 // （旧实现只把 localRotation 归零，但游戏 rig 绑定姿势非单位四元数，会鬼畜）
 static void ApplyTPose() {
@@ -261,7 +254,7 @@ static void ApplyTPose() {
     // 脊柱朝上：把 Hips 的世界 up 对齐到 +Y
     void *hips = GetHumanoidBone(Hips);
     if (hips) {
-      Vec3 up0 = Norm(RotateVec(GetBoneWorldRot(hips), Vec3{0, 1, 0}));
+      Vec3 up0 = Norm(GetBoneWorldRot(hips) * Vec3{0, 1, 0});
       if (Len(up0) > 1e-4f)
         SetBoneWorldDelta(hips, Quat::FromTo(up0, Vec3{0, 1, 0}));
     }
@@ -372,12 +365,13 @@ static void *FindBoneByNameInAll(const char *name) {
 }
 static int s_bonesRev = 0; // 骨骼列表版本号（角色切换重建时 +1，Blender 桥接据此自动刷新）
 
-static void CollectAllBonesRecursive(void *t, void *parent, int depth) {
+static void CollectAllBonesRecursive(void *t, void *parent, int depth, int parentIdx = -1) {
   if (!t || depth > 64 || s_allBones.size() >= 4096)
     return;
   AllBone b;
   b.transform = t;
   b.parent = parent;
+  b.parentIdx = parentIdx;
   __try {
     if (g_component_get_gameObject && g_object_get_name) {
       void *go = Invoke(g_component_get_gameObject, t);
@@ -389,6 +383,7 @@ static void CollectAllBonesRecursive(void *t, void *parent, int depth) {
     }
   } __except (1) {
   }
+  const int myIdx = (int)s_allBones.size();
   s_allBones.push_back(b);
   __try {
     if (g_transform_get_childCount && g_transform_GetChild) {
@@ -399,7 +394,7 @@ static void CollectAllBonesRecursive(void *t, void *parent, int depth) {
         void *params[] = {&idx};
         void *child = Invoke(g_transform_GetChild, t, params);
         if (child)
-          CollectAllBonesRecursive(child, t, depth + 1);
+          CollectAllBonesRecursive(child, t, depth + 1, myIdx);
       }
     }
   } __except (1) {
@@ -464,17 +459,7 @@ static void RebuildAllBones() {
   void *root = GetCharRootTransform();
   if (!root)
     return;
-  CollectAllBonesRecursive(root, nullptr, 0);
-  for (size_t i = 0; i < s_allBones.size(); i++) {
-    if (s_allBones[i].parent) {
-      for (size_t j = 0; j < s_allBones.size(); j++) {
-        if (s_allBones[j].transform == s_allBones[i].parent) {
-          s_allBones[i].parentIdx = (int)j;
-          break;
-        }
-      }
-    }
-  }
+  CollectAllBonesRecursive(root, nullptr, 0, -1);
   Log("[POSER] All bones rebuilt: %d", (int)s_allBones.size());
   s_bonesRev++;
 }

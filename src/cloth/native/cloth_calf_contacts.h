@@ -145,7 +145,7 @@ static void ClothCalfBoundary() {
       if(registered&&!l.confirmed){l.confirmed=true;Log("[CLOTH-CALF] stage=registered receiver=%d colliders=%zu team=%d nativeSleeveEdgeConfirmed=%d",l.receiver.id.instance,entry.shapes.size(),l.team,int(entry.sleeve.constraint!=0));}
     }
     if(l.retiring){const int team=l.team;
-      if(ClothSleeveContactModeRestore(entry)&&ClothAttachmentRetire(l)&&ClothCalfRelease(entry.shapes,team)){it=state.leases.erase(it);continue;}}
+      if(ClothSleeveContactModeRestore(entry)&&ClothAttachmentRetire(l,false)&&ClothCalfRelease(entry.shapes,team)){ClothAttachmentFree(l);it=state.leases.erase(it);continue;}}
     ++it;
   }
   if(state.releasing){if(!state.leases.empty())return;state={};state.owner=s_cloth.owner;state.command=command;state.nextScan=ClothTurnNow()+.02*s_clothActorIndex;}

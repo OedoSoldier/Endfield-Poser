@@ -14,9 +14,6 @@
 #include "game/skeleton.h"
 #include "math/quat_math.h"
 
-#include <cstring>
-#include <vector>
-
 static bool g_showBoneParams = true;
 
 // 单轴 ± 步进按钮（人物位置、骨骼参数都用它）

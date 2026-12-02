@@ -1,5 +1,6 @@
 #pragma once
 #include "core/build_features.h"
+#include "core/plugin_paths.h"
 #include "game/char_state.h"
 #include "game/mmd_io.h"
 #include "game/mmd_dialog_history.h"
@@ -146,9 +147,11 @@ static std::string MmdFingerprint() {
   return s.str();
 }
 static std::filesystem::path MmdConfigDirectory() {
-  wchar_t p[32768] = {};
-  GetModuleFileNameW(GetModuleHandleW(L"poser.dll"), p, 32768);
-  return std::filesystem::path(p).parent_path() / L"mmd";
+  static const std::filesystem::path dir = [] {
+    auto p = PoserFilePath(L"mmd");
+    return p.empty() ? std::filesystem::path() : std::filesystem::path(p);
+  }();
+  return dir;
 }
 static bool MmdMigrateBodyCalibrations() {
   static bool attempted=false,ready=false;
@@ -233,8 +236,10 @@ static void MmdSaveCalibration(const mmd::RetargetProfile &p) {
       throw std::runtime_error("Cannot save calibration");
   }
   if (!MoveFileExW(temp.c_str(), dest.c_str(),
-                   MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH))
+                   MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
+    DeleteFileW(temp.c_str());
     throw std::runtime_error("Cannot replace calibration");
+  }
   ++s_mmdCalibrationSerial;
 }
 static bool MmdLoadCalibration(mmd::RetargetProfile &p) {
@@ -342,8 +347,14 @@ struct MmdSession {
   Vec3 rootPos;
   Quat rootRot;
   mmd::Matrix anchorWorld;
+  mmd::Matrix anchorWorldInverse;
   mmd_terrain::Runtime terrain;
   bool anchorWorldValid=false;
+  bool anchorWorldInverseValid=false;
+  std::vector<int> humanBoneForAll;
+  int humanBoneMapRev = -1;
+  int humanBoneMapCount = -1;
+  int rootHumanBone = -1;
   std::vector<MmdSavedTransform> transforms;
   std::shared_ptr<GripReferences> references;
   std::vector<MmdSavedComponent> components;
@@ -352,6 +363,29 @@ struct MmdSession {
   std::vector<AccessoryBone> accessories;
   std::vector<AccessoryChain> chains;
 };
+static void MmdSyncSessionHumanBoneMap(MmdSession &s, const std::vector<AllBone> &bones) {
+  s.humanBoneForAll.assign(bones.size(), -1);
+  for (size_t i = 0; i < bones.size(); ++i) {
+    void *t = bones[i].transform;
+    for (int h = 0; h < s_humanBoneCount; ++h) {
+      if (s_humanBones[h].transform == t) {
+        s.humanBoneForAll[i] = h;
+        break;
+      }
+    }
+  }
+  s.rootHumanBone = -1;
+  if (s.root) {
+    for (int h = 0; h < s_humanBoneCount; ++h) {
+      if (s_humanBones[h].transform == s.root) {
+        s.rootHumanBone = h;
+        break;
+      }
+    }
+  }
+  s.humanBoneMapRev = s_bonesRev;
+  s.humanBoneMapCount = s_humanBoneCount;
+}
 static void MmdWriteBoneScale(MmdSession &session,size_t index,Vec3 scale) {
   if(index>=session.transforms.size()||index>=s_allBones.size())return;
   auto &saved=session.transforms[index];
@@ -385,20 +419,23 @@ static void MmdReleaseVisibility(MmdSession &session) {
   session.visibility.retryAt=0;
   s_mmdVisibilityRetired.push_back(std::move(session.visibility));session.visibility={};
 }
-static void MmdApplyVisibility(MmdSession &session,const mmd::MotionClip &clip,double frame) {
+static void MmdApplyVisibility(MmdSession &session,bool visible,double frame=0) {
   MmdVisibilityDrain();
   auto &state=session.visibility;
   const bool hidden=bool(state.lease);
   bool pending=false;for(const auto &old:s_mmdVisibilityRetired)
     if(old.lease){void *root=nullptr;const auto life=old.lease->root.inspect(root);
       pending|=life==mmd_visibility::Life::Unavailable||root==session.root;}
-  const bool ok=!pending&&mmd_visibility::Tick(state,session.animator,session.root,mmd::SampleVisibility(clip,frame),MmdNow());
+  const bool ok=!pending&&mmd_visibility::Tick(state,session.animator,session.root,visible,MmdNow());
   if(!ok&&!state.failed)Log("[MMD-VISIBILITY] model display unavailable actor=%p frame=%.3f; motion continues, retained originals used for restoration",session.animator,frame);
   if(ok&&hidden!=bool(state.lease))Log("[MMD-VISIBILITY] stage=%s actor=%p frame=%.3f renderers=%zu layer=%d cameras=%zu renderOnly=1",
       state.lease?"hidden":"shown",session.animator,frame,state.lease?state.lease->renderers.size():size_t(0),
       state.lease&&state.lease->culling?state.lease->culling->layer:-1,
       mmd_visibility::exclusion?mmd_visibility::exclusion->cameras.size():size_t(0));
   state.failed=!ok;
+}
+static void MmdApplyVisibility(MmdSession &session,const mmd::MotionClip &clip,double frame) {
+  MmdApplyVisibility(session,mmd::SampleVisibility(clip,frame),frame);
 }
 #include "math/mmd_face_bindings.h"
 using MmdMorphMapping=mmd_face_bindings::Mapping;
@@ -590,7 +627,8 @@ static void MmdSelectCameraSettings() {
   if(actor!=g_charAnimator||revision!=s_bonesRev) {
     actor=g_charAnimator;revision=s_bonesRev;model=character_face::ModelKey(CurrentCharModelKey());
   }
-  m.cameraPresets.load(MmdConfigDirectory()/L"camera-settings.json");
+  if(!m.cameraPresets.loaded)
+    m.cameraPresets.load(MmdConfigDirectory()/L"camera-settings.json");
   auto previous=m.cameraPresets.selected;
   m.cameraPresets.select(model,m.cameraTrackId,m.cameraSettings);
   if(previous!=m.cameraPresets.selected)MmdUpdateDuration();
@@ -727,8 +765,10 @@ static void MmdSaveFaceSettings() {
     auto j=face_mixing::Write(g_mmd.faceSettings);j["mappings"]=g_mmd.faceSavedMappings;
     {std::ofstream f(temp,std::ios::binary|std::ios::trunc);f<<j.dump(2);f.flush();
       if(!f)throw std::runtime_error("Could not write character face settings");}
-    if(!MoveFileExW(temp.c_str(),path.c_str(),MOVEFILE_REPLACE_EXISTING|MOVEFILE_WRITE_THROUGH))
+    if(!MoveFileExW(temp.c_str(),path.c_str(),MOVEFILE_REPLACE_EXISTING|MOVEFILE_WRITE_THROUGH)) {
+      DeleteFileW(temp.c_str());
       throw std::runtime_error("Could not replace character face settings");
+    }
   } catch(const std::exception &e){g_mmd.faceLibraryError=e.what();}
 }
 static void MmdSaveMappings(bool native) {
@@ -745,8 +785,10 @@ static void MmdSaveMappings(bool native) {
     auto path=dir/L"morph-mapping.json",temp=dir/L"morph-mapping.json.tmp";
     {std::ofstream f(temp,std::ios::binary|std::ios::trunc);f<<j.dump(2);f.flush();
       if(!f)throw std::runtime_error("Could not write fixed expression mappings");}
-    if(!MoveFileExW(temp.c_str(),path.c_str(),MOVEFILE_REPLACE_EXISTING|MOVEFILE_WRITE_THROUGH))
+    if(!MoveFileExW(temp.c_str(),path.c_str(),MOVEFILE_REPLACE_EXISTING|MOVEFILE_WRITE_THROUGH)) {
+      DeleteFileW(temp.c_str());
       throw std::runtime_error("Could not replace fixed expression mappings");
+    }
     g_mmd.faceSavedNativeMappings=std::move(j);
   } catch(const std::exception &e){g_mmd.faceLibraryError=e.what();}
 }
@@ -760,7 +802,7 @@ static void MmdMapMorphs() {
       kv.first,m.characterFace.get(),catalog,m.faceSavedMappings,m.faceSavedNativeMappings);
 }
 static void MmdReloadCharacterFaces() {
-  auto &m=g_mmd;if(m.faceLibraryLoading||MmdOwnsPose())return;
+  auto &m=g_mmd;if(m.faceLibraryLoading||MmdOwnsPose()||s_mmdClosing.load()||RuntimeClosing()||poser_close::Closing())return;
   m.faceLibraryStarted=true;m.faceLibraryLoading=true;m.faceLibraryError.clear();
   auto directory=MmdConfigDirectory()/L"character-faces";
   m.faceLoader=std::async(std::launch::async,[directory] {
@@ -798,7 +840,16 @@ static void MmdPollCharacterFaces() {
       poser_blush::labels.clear();for(const auto &p:m.faceLibrary)poser_blush::labels[p->key]=p->label;
     }
   }
-  auto key=character_face::ModelKey(CurrentCharModelKey());
+  static void *cachedActor=nullptr;
+  static int cachedRevision=-1;
+  static std::string cachedRawModel,cachedModelKey;
+  if(cachedActor!=g_charAnimator||cachedRevision!=s_bonesRev) {
+    cachedActor=g_charAnimator;
+    cachedRevision=s_bonesRev;
+    cachedRawModel=CurrentCharModelKey();
+    cachedModelKey=character_face::ModelKey(cachedRawModel);
+  }
+  const auto &key=cachedModelKey;
   if(changed||key!=m.faceModel||m.faceSelectionGeneration!=s_faceGeneration||m.faceSelectionReady!=s_faceHierarchy.ready) {
     selectionChanged=true;
     auto previous=m.characterFace;m.faceModel=key;m.characterFace.reset();float best=1e30f;
@@ -812,7 +863,7 @@ static void MmdPollCharacterFaces() {
     m.faceSelectionGeneration=s_faceGeneration;m.faceSelectionReady=s_faceHierarchy.ready;
     if(changed||previous!=m.characterFace)MmdMapMorphs();
   }
-  SMCFaceSelectProfile(m.characterFace,CurrentCharModelKey());
+  SMCFaceSelectProfile(m.characterFace,cachedRawModel);
   if(selectionChanged)MmdReport();
 }
 static void MmdReport() {
@@ -879,7 +930,7 @@ static void MmdBeginLoad(int kind, std::filesystem::path path = {}, int motionTa
   auto &m = g_mmd;
   const bool sizingPreset = kind == 7 || kind == 8;
   const bool saving = kind == 4 || kind == 8;
-  if (m.loading) return;
+  if (m.loading || s_mmdClosing.load() || RuntimeClosing() || poser_close::Closing()) return;
   if (!saving && (sizingPreset ? m.preview :
       (m.preview || m.session.active || s_mmdStartRequest.active || MmdSquadBusy() || g_blenderEditing))) {
     m.status=u8"请停止播放或校准预览、断开 Blender 后再载入文件";return;
@@ -889,7 +940,6 @@ static void MmdBeginLoad(int kind, std::filesystem::path path = {}, int motionTa
   if (kind == 8 && motionTarget && !m.squadMotion[motionTarget - 1].independent) {
     m.status = u8"请先开启该队员的独立动作校准，再保存"; return;
   }
-  s_mmdClosing.store(false);
   HWND owner = g_gameHwnd;
   nlohmann::json saved;
   if (kind == 8) {
@@ -938,7 +988,12 @@ static void MmdBeginLoad(int kind, std::filesystem::path path = {}, int motionTa
                     OFN_EXPLORER | OFN_ENABLEHOOK;
         if (kind == 3 || kind == 4 || kind == 7 || kind == 8) {
           initialDirectory = mmd::PresetDialogDirectory(folderHistory,kind,presetDir);
-          std::filesystem::create_directories(initialDirectory);
+          std::error_code dirEc;
+          std::filesystem::create_directories(initialDirectory, dirEc);
+          if (!std::filesystem::is_directory(initialDirectory, dirEc)) {
+            initialDirectory = presetDir;
+            std::filesystem::create_directories(initialDirectory, dirEc);
+          }
           ofn.lpstrInitialDir = initialDirectory.c_str();
           ofn.lpstrDefExt = (kind == 7 || kind == 8) ? L"mmdmotion.json" : L"mmdrig.json";
         }
@@ -974,8 +1029,10 @@ static void MmdBeginLoad(int kind, std::filesystem::path path = {}, int motionTa
           f.flush();
           if (!f) throw std::runtime_error(u8"无法写入适配预设");
         }
-        if (!MoveFileExW(temporary.c_str(), selected.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH))
+        if (!MoveFileExW(temporary.c_str(), selected.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
+          DeleteFileW(temporary.c_str());
           throw std::runtime_error(u8"无法替换适配预设文件");
+        }
         result.adaptation=saved;
         return result;
       }
@@ -1258,6 +1315,7 @@ static void MmdCaptureSession(bool preserveCurrent=false) {
     s.anchorWorld=mmd::TRS(GetBoneWorldPos(s.root),GetBoneWorldRot(s.root));
     s.anchorWorldValid=true;
   }
+  s.anchorWorldInverseValid=mmd::Inverse(s.anchorWorld,s.anchorWorldInverse);
   s.cameraBasis=NormQ(mmd::Rotation(s.anchorWorld)*m.mapper.sourceBasis());
   s.cameraHeight=mmd::CameraTargetHeight(m.profile);
   if (m.clip.bones.empty()) {
@@ -1271,7 +1329,8 @@ static void MmdCaptureSession(bool preserveCurrent=false) {
     } else s.cameraBasis=mmd::Rotation(s.anchorWorld);
   }
   if (!s.bodyOwned) return;
-  for (auto &b : s_allBones) {
+  for (size_t i = 0; i < s_allBones.size(); ++i) {
+    const auto &b = s_allBones[i];
     retain(b.transform);
     s.transforms.push_back({b.transform, GetBoneLocalPos(b.transform),
                             GetBoneLocalRot(b.transform)});
@@ -1300,9 +1359,11 @@ static void MmdCaptureSession(bool preserveCurrent=false) {
       s.components.push_back({c, MmdEnabled(c)});
     }
   for(const auto &c:s.components) {
-    auto name=il2cpp_class_get_name(il2cpp_object_get_class(c.component));
+    void *cls=il2cpp_object_get_class(c.component);
+    auto name=cls?il2cpp_class_get_name(cls):nullptr;
     if(name&&!strcmp(name,"GrounderBipedIK")){mmd_terrain::Configure(s.terrain,c.component);break;}
   }
+  const bool wasFrozen = g_frozen;
   if(!preserveCurrent)g_freezeAccessories = m.freezeCloth;
   if (!preserveCurrent && !m.preview && !m.freezeCloth) {
     for (int i=0; i<s_humanBoneCount; ++i) if (s_humanBones[i].humanBone==Head) {
@@ -1316,6 +1377,22 @@ static void MmdCaptureSession(bool preserveCurrent=false) {
     SetAllPhysicsEnabled(true, true);
   if (!g_frozen)
     FreezeCharacter();
+  // Build humanoid index mapping AFTER FreezeCharacter() -> PinCurrentPose() -> RebuildHumanBones().
+  MmdSyncSessionHumanBoneMap(s, s_allBones);
+  if (!wasFrozen && !g_frozen) {
+    for (size_t i = 0; i < s.transforms.size() && i < s.humanBoneForAll.size(); ++i) {
+      int h = s.humanBoneForAll[i];
+      if (h >= 0 && h < s_humanBoneCount && s_humanBones[h].transform == s.transforms[i].transform) {
+        s_humanBones[h].localPos = s.transforms[i].pos;
+        s_humanBones[h].localRot = s.transforms[i].rot;
+      }
+    }
+    if (s.rootHumanBone >= 0 && s.rootHumanBone < s_humanBoneCount &&
+        s_humanBones[s.rootHumanBone].transform == s.root) {
+      s_humanBones[s.rootHumanBone].localPos = s.rootPos;
+      s_humanBones[s.rootHumanBone].localRot = s.rootRot;
+    }
+  }
   if (!preserveCurrent && m.freezeCloth) {
     CaptureAccessorySnapshot();
     SetAllPhysicsEnabled(false, true);
@@ -1428,9 +1505,26 @@ static void MmdSampleBody(double seconds) {
   m.editedRootRotation=NormQ(Conj(frame.hasAnchor?frame.anchor:Quat{})*frame.rootRotation);
   if(m.mirrorMotion)m.editedRootRotation=mmd::MirrorX(m.editedRootRotation);
   m.editedFaces=frame.faces;
-  m.playbackProfile=m.profile;
+  if(m.playbackProfile.bones.size()!=m.profile.bones.size()||
+     m.playbackProfile.fingerprint.empty()||
+     m.playbackProfile.fingerprint!=m.profile.fingerprint||
+     m.playbackProfile.model!=m.profile.model) {
+    m.playbackProfile=m.profile;
+  } else {
+    m.playbackProfile.roles=m.profile.roles;
+    m.playbackProfile.thumbSourcePalm=m.profile.thumbSourcePalm;
+    m.playbackProfile.thumbSourcePalmValid=m.profile.thumbSourcePalmValid;
+    for(size_t i=0;i<m.profile.bones.size();++i) {
+      auto &dst=m.playbackProfile.bones[i];
+      const auto &src=m.profile.bones[i];
+      dst.parent=src.parent;dst.role=src.role;dst.calibrated=src.calibrated;
+      dst.localPos=src.localPos;dst.localRot=src.localRot;dst.localScale=src.localScale;
+      dst.restPos=src.restPos;dst.restRot=src.restRot;dst.restMatrix=src.restMatrix;
+    }
+  }
   m.editedScaleTracks.assign(m.profile.bones.size(),false);
-  std::vector<Quat> rotations;std::vector<bool> writes(m.profile.bones.size(),false);
+  std::vector<Quat> rotations;rotations.reserve(m.profile.bones.size());
+  std::vector<bool> writes(m.profile.bones.size(),false);
   for(const auto &b:m.profile.bones)rotations.push_back(b.localRot);
   for(const auto &b:frame.bones) {
     if(b.index<0||size_t(b.index)>=m.editedBoneMap.size())continue;
@@ -1451,6 +1545,14 @@ static void MmdSampleBody(double seconds) {
   if(m.inPlace){m.mapper.output.rootOffset.x=0;m.mapper.output.rootOffset.z=0;}
   m.mapper.output.rootOffset.y+=m.height;
 }
+static void MmdEnsureHumanBoneForAll(MmdSession &s) {
+  if (s.humanBoneForAll.size() == s_allBones.size() &&
+      s.humanBoneMapRev == s_bonesRev &&
+      s.humanBoneMapCount == s_humanBoneCount)
+    return;
+  MmdSyncSessionHumanBoneMap(s, s_allBones);
+}
+
 static void MmdApplyFrame() {
   if(!ClothOnMainThread())return;
   auto &m = g_mmd;
@@ -1473,21 +1575,32 @@ static void MmdApplyFrame() {
   auto world=s.anchorWorld*mmd::TRS(p.rootOffset,{});
   if(m.editedBody&&m.editedHasRootRotation)world=mmd::TRS(world.position(),NormQ(mmd::Rotation(s.anchorWorld)*m.editedRootRotation));
   float ground=!MmdHasBody()?0:mmd_terrain::Apply(s.terrain,m.terrain,m.profile,p,world,s.anchorWorld,MmdSimulationNow(),m.timeline.seconds);
-  mmd::Matrix anchorInverse;Vec3 groundLocal{};
-  if(mmd::Inverse(s.anchorWorld,anchorInverse))groundLocal=mmd::terrain::Vector(anchorInverse,{0,ground,0});
-  MmdRawPose(s.root, s.rootPos + s.rootRot * (p.rootOffset+groundLocal), s.rootRot);
+  Vec3 groundLocal{};
+  if(s.anchorWorldInverseValid)groundLocal=mmd::terrain::Vector(s.anchorWorldInverse,{0,ground,0});
+  const Vec3 rootLocalPos = s.rootPos + s.rootRot * (p.rootOffset+groundLocal);
+  MmdRawPose(s.root, rootLocalPos, s.rootRot);
   if(m.editedBody&&m.editedHasRootRotation)mmd_camera::Write(g_transform_set_rotation,s.root,mmd::Rotation(world));
+  std::array<bool, 55> roleLocked{};
+  for (int h = 0; h < s_humanBoneCount; ++h)
+    if (s_humanBones[h].locked && s_humanBones[h].humanBone >= 0 && s_humanBones[h].humanBone < 55)
+      roleLocked[s_humanBones[h].humanBone] = true;
   std::array<bool,2> drivenEyes{};
+  MmdEnsureHumanBoneForAll(s);
+  if (s.rootHumanBone >= 0 && s.rootHumanBone < s_humanBoneCount &&
+      s_humanBones[s.rootHumanBone].transform == s.root) {
+    s_humanBones[s.rootHumanBone].localPos = rootLocalPos;
+    s_humanBones[s.rootHumanBone].localRot =
+        (m.editedBody && m.editedHasRootRotation) ? GetBoneLocalRot(s.root) : s.rootRot;
+  }
   for (size_t i = 0; i < p.write.size() && i < s_allBones.size(); i++) {
     int role = m.profile.bones[i].role;
     if(!p.writeBone(i,role,s.previousEyes))continue;
     const auto twistRoles=m.mapper.armTwistRoles(int(i));
-    bool locked = false;
-    for (int h = 0; h < s_humanBoneCount; h++)
-      if (s_humanBones[h].humanBone == role ||
-          (twistRoles[0]>=0 && (s_humanBones[h].humanBone==twistRoles[0] ||
-                               s_humanBones[h].humanBone==twistRoles[1])))
-        locked |= s_humanBones[h].locked;
+    const bool locked =
+        (role >= 0 && role < 55 && roleLocked[role]) ||
+        (twistRoles[0] >= 0 &&
+         ((twistRoles[0] < 55 && roleLocked[twistRoles[0]]) ||
+          (twistRoles[1] >= 0 && twistRoles[1] < 55 && roleLocked[twistRoles[1]])));
     if (locked)
       continue;
     if(role==21||role==22)drivenEyes[role-21]=p.eyeDriven[role-21];
@@ -1496,11 +1609,11 @@ static void MmdApplyFrame() {
     MmdRawPose(t, position, p.localRot[i]);
     if(m.editedBody&&i<m.editedScaleTracks.size()&&m.editedScaleTracks[i])
       MmdWriteBoneScale(s,i,m.playbackProfile.bones[i].localScale);
-    for (int h = 0; h < s_humanBoneCount; h++)
-      if (s_humanBones[h].transform == t) {
-        s_humanBones[h].localPos = position;
-        s_humanBones[h].localRot = p.localRot[i];
-      }
+    int h = i < s.humanBoneForAll.size() ? s.humanBoneForAll[i] : -1;
+    if (h >= 0 && h < s_humanBoneCount && s_humanBones[h].transform == t) {
+      s_humanBones[h].localPos = position;
+      s_humanBones[h].localRot = p.localRot[i];
+    }
   }
   s.previousEyes=drivenEyes;
   SMCMotionFrame face;
@@ -1511,7 +1624,14 @@ static void MmdApplyFrame() {
   face.settings=m.faceSettings;
   face.profile=m.characterFace;
   for(auto &kv:m.morphMap) {
-    float sample=m.editedBody&&m.editedBody->hasFaces&&!m.editedFaceOverrides.count(kv.first)?m.editedFaces[kv.first]:mmd::SampleMorph(m.clip.morphs.at(kv.first),frame);
+    float sample=0.f;
+    if(m.editedBody&&m.editedBody->hasFaces&&!m.editedFaceOverrides.count(kv.first)) {
+      auto it=m.editedFaces.find(kv.first);
+      sample=it!=m.editedFaces.end()?it->second:0.f;
+    } else {
+      auto mit=m.clip.morphs.find(kv.first);
+      if(mit!=m.clip.morphs.end())sample=mmd::SampleMorph(mit->second,frame);
+    }
     mmd_face_bindings::Apply(kv.second,sample,face,[&](int id) {
       return m.characterFace&&s_characterProfile==m.characterFace&&s_characterBinding.ready&&
         s_characterBindingGeneration==s_faceGeneration&&id<int(s_characterBinding.usable.size())&&s_characterBinding.usable[id];

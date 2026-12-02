@@ -1,9 +1,9 @@
-# screenshot.ps1 — 截取游戏窗口画面，供 AI(Codex) 视觉反馈闭环使用。
+﻿# screenshot.ps1 — 截取游戏窗口画面，供 AI(Codex) 视觉反馈闭环使用。
 # 输出到 debug/snap.png（默认），AI 自行读取图片判断游戏画面状态。
 #
 # 用法：
 #   powershell -ExecutionPolicy Bypass -File tools\screenshot.ps1 -ProcessName GameExe
-#   powershell -ExecutionPolicy Bypass -File tools\screenshot.ps1 --TitlePattern Endfield
+#   powershell -ExecutionPolicy Bypass -File tools\screenshot.ps1 -TitlePattern Endfield
 #   powershell -ExecutionPolicy Bypass -File tools\screenshot.ps1            # 截前台窗口
 #
 # 说明：
@@ -26,8 +26,11 @@ if ([string]::IsNullOrEmpty($OutFile)) {
   $DebugDir = if ([string]::IsNullOrEmpty($OutDir)) { Join-Path $PSScriptRoot '..\debug' } else { $OutDir }
   New-Item -ItemType Directory -Force -Path $DebugDir | Out-Null
   $OutFile = Join-Path $DebugDir 'snap.png'
-} elseif (-not (Test-Path (Split-Path $OutFile -Parent))) {
-  New-Item -ItemType Directory -Force -Path (Split-Path $OutFile -Parent) | Out-Null
+} else {
+  $outParent = Split-Path -Path $OutFile -Parent
+  if ($outParent -and -not (Test-Path -LiteralPath $outParent)) {
+    New-Item -ItemType Directory -Force -Path $outParent | Out-Null
+  }
 }
 
 # P/Invoke：找窗口 + 取矩形（DPI 感知保证坐标正确）
