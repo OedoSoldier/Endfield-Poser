@@ -1,22 +1,38 @@
 #pragma once
 #include <cstring>
 #include "cloth_bonecloth_profile.h"
+#include "cloth_bonecloth_source_versions.h"
 
 namespace eiem_cloth_asset {
+inline constexpr ClothSourceRevision LiinoPanelRevisions[]{
+  {"9d7948269c79fb2ebf18dd5d9791740f67b00e6fe640c9f5994f49cffc515e71",
+   "10e2f518f5e7425e00f38fec9ce085b60e88014a513a310d422ffe299830a556"},
+  {"28d99aeae39bec3d559cd37bd85a13c75d41324fcaef20e8e8c694bb2a4adc6c",
+   "773f1c60db3a9f589e559145a49fc249f33d459f8a0fe8c981b34ad2f455fedb"},
+};
 inline bool SourceLiinoPanel(const ClothBoneProfile &p) {
-  return p.runtimeGenerated && p.signature && p.prefabSha &&
-      !strcmp(p.signature,"10e2f518f5e7425e00f38fec9ce085b60e88014a513a310d422ffe299830a556") &&
-      !strcmp(p.prefabSha,"9d7948269c79fb2ebf18dd5d9791740f67b00e6fe640c9f5994f49cffc515e71");
+  return p.runtimeGenerated&&SourceRevisionMatches(LiinoPanelRevisions,p.prefabSha,p.signature);
 }
+inline constexpr ClothSourceRevision SeraphPanelRevisions[]{
+  {"d911c12a646d6f4c3f5068b63768c38b6a6a13c6fa2d58710c2b42ead69beda4",
+   "6b76428721933a9570f28954f1064c28a88defd0fca8b156b996ce97b0388bd3"},
+  {"ce09e9c520cc23169108af618a7ee41db9e50fe90ffbeef34216c3d861869bc5",
+   "1604272654fe8b7e67c040ac08d950b77eb533952182cfbd3878062b5d16f2b4"},
+};
 inline bool SourceSeraphPanel(const ClothBoneProfile &p) {
-  return p.runtimeGenerated && p.signature && p.prefabSha &&
-      !strcmp(p.signature,"6b76428721933a9570f28954f1064c28a88defd0fca8b156b996ce97b0388bd3") &&
-      !strcmp(p.prefabSha,"d911c12a646d6f4c3f5068b63768c38b6a6a13c6fa2d58710c2b42ead69beda4");
+  return p.runtimeGenerated&&SourceRevisionMatches(SeraphPanelRevisions,p.prefabSha,p.signature);
 }
+inline bool SourceSeraphRibbon(const char *sha,const char *component) {
+  return SourceSignature(SeraphPanelRevisions,sha)&&component&&!strcmp(component,"MC_Seraph_Skirt_Ribbon");
+}
+inline constexpr ClothSourceRevision ChenPanelRevisions[]{
+  {"b17f6330b3fc9be83f5eb0c5f8bf98d634e3078844a2e68e0673f7636028fd29",
+   "335d911e4023d9af7bac079f84ac54af629019d305c963b770244aa9a38b2bc0"},
+  {"7dee8f8a6ffb48900b1aad665460a31034ce01e86539301532cb0f04e95dfbc3",
+   "f6cc857ae59cee840323d9d04801eae8b49dd8539b9f3040fe540393be69817c"},
+};
 inline bool SourceChenPanel(const ClothBoneProfile &p) {
-  return p.runtimeGenerated && p.signature && p.prefabSha &&
-      !strcmp(p.signature,"335d911e4023d9af7bac079f84ac54af629019d305c963b770244aa9a38b2bc0") &&
-      !strcmp(p.prefabSha,"b17f6330b3fc9be83f5eb0c5f8bf98d634e3078844a2e68e0673f7636028fd29");
+  return p.runtimeGenerated&&SourceRevisionMatches(ChenPanelRevisions,p.prefabSha,p.signature);
 }
 inline bool SourceChenWaist(const ClothBoneProfile &p,int n) {
   if(!SourceChenPanel(p)||!p.bones||p.boneCount!=33||p.rootCount!=8||p.depth!=4||

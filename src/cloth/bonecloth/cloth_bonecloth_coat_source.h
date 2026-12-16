@@ -1,22 +1,62 @@
 #pragma once
 #include "cloth_bonecloth_profile.h"
+#include "cloth_bonecloth_source_versions.h"
 #include <cstring>
 #include <cstdio>
 namespace eiem_cloth_asset {
+inline constexpr const char *MiminoPrefab="a36b5f06d22e8a49fd0c50f54365c0887d80364009e5678a55640077e3c1f41a";
+inline bool SourceMiminoCoat(const char *sha,const char *component) {
+  return sha&&component&&!strcmp(sha,MiminoPrefab)&&!strcmp(component,"MBC_Mimino_Cloth_Coat");
+}
+// Both panels form one open jacket. Across the hips the new diagonals cut
+// through the fold: keep the source Point contacts and only add connections.
+inline bool SourceMiminoJacket(const ClothBoneProfile &p) {
+  return SourceMiminoCoat(p.prefabSha,p.component)&&p.runtimeGenerated&&!p.generatedLocal&&!p.loop&&
+      p.signature&&!strcmp(p.signature,"b05737f7b5a8d34bcdc527561d68e995ce114ba4612e48b5f4080edc8982ebd3")&&
+      p.rootCount==6&&p.depth==4&&p.bones&&p.boneCount==36&&!p.candidateAttributes&&
+      p.candidateIgnored&&p.candidateIgnoredCount==8&&p.originalExcludedCount==3&&p.excludedBranchCount==3&&
+      p.nativeGraphs&&p.nativeGraphCount==2&&p.EffectiveCount()==24&&p.FaceCount()==30&&
+      p.nativeGraphs[1].faceCount==30&&p.colliders&&p.colliderCount==11;
+}
+inline constexpr const char *SweetpiePrefab="e9127b5b19a416823ea65891c84f078d6d0e92c45bc3625ef447e0e40c00c202";
+// The short three-column jackets curve around the thighs. Straight collision
+// edges bridge the fold and reach the leg well before the fabric does.
+inline bool SourceSweetpieJacket(const ClothBoneProfile &p) {
+  if(!p.runtimeGenerated||p.generatedLocal||p.loop||!p.component||!p.signature||!p.prefabSha||
+      strcmp(p.prefabSha,SweetpiePrefab)||p.rootCount!=3||p.depth!=5||!p.bones||
+      !p.candidateIgnored||!p.nativeGraphs||p.nativeGraphCount!=2||p.FaceCount()!=16)return false;
+  const bool left=!strcmp(p.component,"MC_sweetpie_jacket_L");
+  if(!left&&strcmp(p.component,"MC_sweetpie_jacket_R"))return false;
+  return p.boneCount==(left?20:16)&&p.candidateIgnoredCount==(left?5:1)&&p.EffectiveCount()==15&&
+      p.colliderCount==(left?13:12)&&!strcmp(p.signature,left?
+          "70d7be26d7e764e2ab547c1a26478e9a989863763bad774c64f45094edd90fcd":
+          "f73389f4140e61af302032848434ebed372961a1c1b7319ab08dad1a4d3b52a2");
+}
 inline int SourceCoatColliderAlias(const ClothBoneProfile &p,int index) {
   // This source's left jacket lists the very same pelvis ColliderComponent
   // twice (slots 5 and 12). Preserve its source order and restoration slots;
   // matching names alone must never authorize a duplicate live object.
   if(index!=12||!p.runtimeGenerated||!p.prefabSha||!p.component||!p.colliders||p.colliderCount!=13||
-      strcmp(p.prefabSha,"e9127b5b19a416823ea65891c84f078d6d0e92c45bc3625ef447e0e40c00c202")||
+      strcmp(p.prefabSha,SweetpiePrefab)||
       strcmp(p.component,"MC_sweetpie_jacket_L"))return -1;
   for(int n:{5,12}){const auto &c=p.colliders[n];if(!c.name||!c.parent||c.parentIsAnimator||
       strcmp(c.name,"Bip001_Pelvis")||strcmp(c.parent,"Bip001"))return -1;}
   return 5;
 }
+inline constexpr ClothSourceRevision MingheSkirtRevisions[]{
+  {"df58f5235879c3a94a9703e5b397ca27c0e320d7e522a80dd9ff65414508c40e",
+   "4155ff242289d92aad6481767c693e2a1a6818ef1077560c8ca732f7eb8089be"},
+  {"80df0f984994e67eed92111bfede0e3a5832027002f460ae7cf6ca94e38885d2",
+   "e69247de139ae3b15496c06f03cc591c1ca6c29b4162c713b1c8a865d6c59279"},
+  {"9211855ba42ee1e32582926184623b96db61edee0840919c1f9b90ec0c9e3d9e",
+   "86b600f406e89b5108e6e95ce30c19ecf6491175ad54a80903529f211e62bc5b"},
+};
+inline bool SourceMinghePrefab(const char *sha) {
+  return sha&&(!strcmp(sha,"9c582aa500cb1f8252e2d0833199ba45ef11fa897b19b3df123dcd769827b59c")||
+      SourceSignature(MingheSkirtRevisions,sha));
+}
 inline bool SourceMingheCoat(const char *sha,const char *component) {
-  return sha&&component&&!strcmp(sha,"9c582aa500cb1f8252e2d0833199ba45ef11fa897b19b3df123dcd769827b59c")&&
-      !strcmp(component,"MC_minghe_Skirt");
+  return SourceMinghePrefab(sha)&&component&&!strcmp(component,"MC_minghe_Skirt");
 }
 // The authored fixed region reaches below the hips. Release only its ten
 // interior inputs in the private candidate; keep the six upper torso mounts,
@@ -61,25 +101,39 @@ inline bool SourceMingheCoatSelection(const ClothBoneProfile &p) {
   }
   return fixed==16&&moving==38&&roots==6&&ignored==6;
 }
-// Verified original coat: retain its authored skin and all non-thigh contacts.
-// Calf coverage and symmetric thigh replacements belong only to the candidate.
+// Both versions use the same torso mounts and leg coverage. Only the
+// verified back-fold revision can publish private meshes.
+inline constexpr ClothSourceRevision CoatBackRevisions[]{
+  {"1dc14c50078c9b085bba2f42d82479f18a08eb55e1c1270bbd23cea114b17d7b",
+   "f1310423797b54a18f105fbe1c96b3a67d6f8a0742be008f8293be9c1f062238"},
+};
 inline bool SourceOriginalCoverageCoat(const char *sha,const char *component) {
-  return sha&&component&&!strcmp(sha,"df16c2a933748015a9ed62661054c56acfe53f7893a93cf82a8472a946dea3fc")&&
-      !strcmp(component,"MC_Endminm_Coat");
+  return sha&&component&&!strcmp(component,"MC_Endminm_Coat")&&
+      (!strcmp(sha,"df16c2a933748015a9ed62661054c56acfe53f7893a93cf82a8472a946dea3fc")||
+       SourceSignature(CoatBackRevisions,sha));
 }
+inline bool SourceCoatBack(const char *sha,const char *signature) {
+  return SourceRevisionMatches(CoatBackRevisions,sha,signature);
+}
+inline constexpr const char *CoatBackRenderers[]{
+    "S_actor_endminm_cloth_01_lod0","S_actor_endminm_cloth_01_lod1","S_actor_endminm_cloth_01_lod2",
+    "S_actor_endminm_cloth_01_lod3","S_actor_endminm_cloth_01_shadowProxyDesktop"};
 inline bool OriginalCoverageCoatEligible(bool source,unsigned required,unsigned listed,unsigned covered) {
   return source&&(required&3)!=0&&(listed&covered&3)==3&&(required&~covered&~12u)==0;
 }
+inline constexpr ClothSourceRevision ForkCoatRevisions[]{
+  {"4f8e69c8fc479d98e3a6df946e5c3d2e88cc6fc296669f6ffc5207ae1a63a314",
+   "79c9b9bda399520e61eca22681b4085262ade5e8672e814873a04229908c9131"},
+  {"1c2b86d9919d363c8d72477711b93af9e254636486158427821722d6a8d3329a",
+   "740a9f5738cd108762fb3beeb447a6c6d153122d25e5faa634b1731d136ab367"},
+  {"c60fbcaacd8211fb18bec22302b418b7a10ad510131fb44e2bb1568d9bd94e9f",
+   "67db6b3faa3fd2a3dfe0b9d8e80aecccd387091e3a51b4d7df2b98d4f0784b69"},
+};
 inline bool SourceForkCoatIdentity(const char *sha,const char *component) {
-  return sha&&component&&(!strcmp(sha,"4f8e69c8fc479d98e3a6df946e5c3d2e88cc6fc296669f6ffc5207ae1a63a314")||
-      !strcmp(sha,"1c2b86d9919d363c8d72477711b93af9e254636486158427821722d6a8d3329a"))&&!strcmp(component,"MC_Coat");
+  return SourceSignature(ForkCoatRevisions,sha)&&component&&!strcmp(component,"MC_Coat");
 }
 inline bool SourceForkCoatVersion(const char *sha,const char *signature) {
-  if(!sha||!signature)return false;
-  return (!strcmp(sha,"4f8e69c8fc479d98e3a6df946e5c3d2e88cc6fc296669f6ffc5207ae1a63a314")&&
-      !strcmp(signature,"79c9b9bda399520e61eca22681b4085262ade5e8672e814873a04229908c9131"))||
-      (!strcmp(sha,"1c2b86d9919d363c8d72477711b93af9e254636486158427821722d6a8d3329a")&&
-      !strcmp(signature,"740a9f5738cd108762fb3beeb447a6c6d153122d25e5faa634b1731d136ab367"));
+  return SourceRevisionMatches(ForkCoatRevisions,sha,signature);
 }
 inline bool SourceCoatThighColliders(const ClothBoneProfile &p) {
   if(!SourceOriginalCoverageCoat(p.prefabSha,p.component)||!p.colliders||p.colliderCount!=5)return false;
@@ -160,15 +214,18 @@ inline bool SourceSeparatedCoat(const ClothBoneProfile &p) {
 }
 inline constexpr const char *InactiveCoatPrefab="956b1a30c1af649b824758d47b397c8d29caacddf7faf0081bb861ce40e4c960";
 inline constexpr const char *InactiveCoatSignature="8444f74cec8f46527eb829435f18dc3267cc9b4a8d4326256280f9234806b2c6";
+inline constexpr ClothSourceRevision InactiveCoatRevisions[]{
+  {InactiveCoatPrefab,InactiveCoatSignature},
+  {"82b810a00ca4e0ca1a143e51451cdc2664627c0a4ea8f811bdfa732ce61021b4",
+   "f6bfac0858c1312a6af1dcac9099b37c483fdec30ebba187ecf874c5ff261e21"},
+  {"0396becee29193c109e21314e862f8200a57b35aa4e6e09625fc6c6f81168946",
+   "8a01d685af2122f493c0b02f959079363f265ee2b545c3f0418c8762aee3914a"},
+};
 inline bool SourceInactiveCoatIdentity(const char *sha) {
-  return sha&&(!strcmp(sha,InactiveCoatPrefab)||
-      !strcmp(sha,"82b810a00ca4e0ca1a143e51451cdc2664627c0a4ea8f811bdfa732ce61021b4"));
+  return SourceSignature(InactiveCoatRevisions,sha)!=nullptr;
 }
 inline bool SourceInactiveCoatVersion(const char *sha,const char *signature) {
-  if(!sha||!signature)return false;
-  return (!strcmp(sha,InactiveCoatPrefab)&&!strcmp(signature,InactiveCoatSignature))||
-      (!strcmp(sha,"82b810a00ca4e0ca1a143e51451cdc2664627c0a4ea8f811bdfa732ce61021b4")&&
-      !strcmp(signature,"f6bfac0858c1312a6af1dcac9099b37c483fdec30ebba187ecf874c5ff261e21"));
+  return SourceRevisionMatches(InactiveCoatRevisions,sha,signature);
 }
 inline bool SourceInactiveCoat(const ClothBoneProfile &p) {
   if(!p.runtimeGenerated||!p.candidateAttributes||p.runtimeFixedForks||p.runtimeForkCoat||p.loop||

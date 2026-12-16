@@ -6,6 +6,7 @@
 #include "../bonecloth/cloth_bonecloth_short_policy.h"
 #include "cloth_asset_ribbon_math.h"
 #include "cloth_asset_coat_waist.h"
+#include "../bonecloth/cloth_bonecloth_sleeve_reference.h"
 
 namespace eiem_cloth_asset {
 struct DenseMesh {
@@ -43,7 +44,6 @@ struct DenseRecipe {
   std::vector<ClothBoneResponseFace> responseFaces;
   std::vector<ClothBoneResponseFace> layerFaces;
   std::vector<ClothBoneSharedBinding> sharedBindings;
-  std::vector<int> bindingParts;
   const char *String(const std::string &s){Need(!s.empty()&&s.size()<128,"auto-dense-name-budget");strings.push_back(s);return strings.back().c_str();}
   void Link(){view.sharedBindings=sharedBindings.data();view.sharedBindingCount=int(sharedBindings.size());view.nativeGraphOrder=graphOrder.source.empty()?nullptr:&graphOrder;view.added=added.data();view.addedCount=int(added.size());view.columns=columns.data();view.roots=roots.data();view.rootCount=int(roots.size());view.parents=parents.data();view.radii=radii.data();view.radiusCurve=radiusCurve.data();view.distanceCurve=distanceCurve.data();view.cross=cross.data();view.crossCount=int(cross.size());
     if(!bodySpheres.empty()){bodyAsset.bones=bodyBindings.data();bodyAsset.boneCount=int(bodyBindings.size());view.bodyAsset=&bodyAsset;view.bodySpheres=bodySpheres.data();view.bodySphereCount=int(bodySpheres.size());}
@@ -163,9 +163,75 @@ inline bool SeraphBeltBinding(const std::string &bone,const std::string &ancesto
 inline bool RibbonBeltBone(const ClothBoneAsset &b) {
   return b.attribute==0&&b.name&&b.parentName&&SeraphBeltBinding(b.name,b.parentName);
 }
+// The paired back folds share M_a_1, but only L_d is solved. Assign each
+// ignored R_d contribution to its active mate using the mesh's own bind pose.
+// The ignored transforms and all other weights stay under their original owners.
+inline std::map<int,int> CoatBackBindings(Scene &scene,const MeshView &mesh,
+    const ClothBoneProfile &p,const std::vector<int> &ids) {
+  Need(SourceUpperCoatFront(p)&&SourceCoatBack(p.prefabSha,p.signature),"coat-back-source");
+  auto slot=[&](const std::string &name) {
+    int found=-1;
+    for(size_t i=0;i<mesh.bones.size();++i)if(scene.Name(mesh.bones[i])==name) {
+      Need(found<0,"coat-back-duplicate-binding");found=int(i);
+    }
+    Need(found>=0,"coat-back-missing-binding");return found;
+  };
+  std::map<int,int> result;
+  int64_t prevL=0,prevR=0;
+  for(int row=1;row<=4;++row) {
+    const std::string suffix="_d_"+std::to_string(row)+"_jnt";
+    const int l=slot("clothes_pifeng_L"+suffix),r=slot("clothes_pifeng_R"+suffix);
+    const auto left=mesh.bones[l],right=mesh.bones[r];
+    if(row==1) {
+      prevL=prevR=scene.Parent(left);
+      Need(scene.Name(prevL)=="clothes_pifeng_M_a_1_jnt","coat-back-mount");
+    }
+    Need(scene.Parent(left)==prevL&&scene.Parent(right)==prevR&&ids[r]==-1&&ids[l]==21+row&&
+        p.bones[ids[l]].attribute==2&&Distance(Transform(scene.World(left),{}),Transform(scene.World(right),{}))<.012,
+        "coat-back-incompatible-pair");
+    result.emplace(r,l);prevL=left;prevR=right;
+  }
+  return result;
+}
+struct SharedSkinLayout {
+  const std::vector<int> &parts;
+  struct Sleeve {int root,first;};
+  std::array<Sleeve,2> sleeves{};
+};
+// D01 is a fixed mount, but its authored weights extend far down the fabric.
+// Release only the proximal band into the straight private chain. Keep the
+// seam, distal fit and unrelated influences exactly as authored/generated.
+inline bool SleeveRootSupport(const SharedSkinLayout::Sleeve &axis,const std::vector<Point> &points,
+    const MeshView &mesh,size_t vertex,const std::map<int,int> &bindings,
+    PreciseSkin &protectedTerms,double &total,SurfaceWeight &support) {
+  const auto &a=points[axis.first];const auto span=Sub(points[axis.first+ClothSleeveLinks],a);
+  double sum=0;for(double w:mesh.weights[vertex])sum+=w;
+  Point q=mesh.world[vertex];for(double &v:q)v/=sum;
+  const double t=Dot(Sub(q,a),span)/Dot(span,span);
+  Need(std::isfinite(t),"shared-skin-sleeve-projection");
+  if(t<=.05||t>=.4)return false;
+  auto smooth=[](double x){x=std::clamp(x,0.,1.);return x*x*(3-2*x);};
+  const double release=smooth((t-.05)/.025)*(1-smooth((t-.2)/.2));
+  const auto binding=bindings.find(axis.root);
+  const auto mount=binding==bindings.end()?protectedTerms.end():protectedTerms.find(binding->second);
+  const double fixed=mount==protectedTerms.end()?0:mount->second;
+  const double budget=total+fixed,retained=fixed*(1-release);
+  const auto foreign=protectedTerms.size()-(mount!=protectedTerms.end());
+  if(budget<=0||foreign+(retained>0)>2)return false;
+  // Shift at most a quarter link towards the joint head in this band.
+  const double z=t*ClothSleeveLinks-.25*release;
+  const int lo=int(z);const double f=z-lo;
+  if(mount!=protectedTerms.end())protectedTerms.erase(mount);
+  if(retained>0)support.terms[axis.root]=retained/budget;
+  const double moving=(budget-retained)/budget;
+  support.terms[axis.first+lo]=moving*(1-f);
+  if(f>0)support.terms[axis.first+lo+1]=moving*f;
+  total=budget;return true;
+}
 inline DenseMesh DenseBinding(Package &package,Scene &scene,const MeshView &mesh,const eiem_cloth_cache::Profile &base,DenseRecipe &recipe,
     const std::vector<Matrix> &world,const std::vector<Point> &points,const std::vector<ClothBoneAsset> &bones,const Graph &graph,
-    const std::vector<unsigned char> *selected=nullptr,const PanelChart *panel=nullptr,int sourceSpan=1,const CoatWaistField *waistField=nullptr) {
+    const std::vector<unsigned char> *selected=nullptr,const PanelChart *panel=nullptr,int sourceSpan=1,const CoatWaistField *waistField=nullptr,
+    const SharedSkinLayout *shared=nullptr) {
   Need(!selected||selected->size()==mesh.world.size(),"auto-dense-region-size");
   Need(!recipe.view.resampledPanel||(SourcePanelContract(base.view)&&SourceSeraphPanel(base.view)),"long-panel-skin-source-contract");
   if(selected&&std::none_of(selected->begin(),selected->end(),[](unsigned char v){return v!=0;}))return {};
@@ -178,13 +244,18 @@ inline DenseMesh DenseBinding(Package &package,Scene &scene,const MeshView &mesh
   for(const auto &p:positions){Need(p.size()==3,"auto-dense-position-dimension");for(int k=0;k<3;++k){low[k]=(std::min)(low[k],p[k]);high[k]=(std::max)(high[k],p[k]);}}
   std::vector<int> ids;std::map<int,int> bindings;Matrix common{};bool commonKnown=false;
   std::array<Matrix,3> partCommon{};std::array<bool,3> partKnown{};
-  const bool multipart=!recipe.bindingParts.empty();Need(!multipart||recipe.bindingParts.size()==bones.size(),"shared-skin-binding-part-count");
+  Need(!shared||shared->parts.size()==bones.size(),"shared-skin-binding-part-count");
   for(size_t k=0;k<mesh.bones.size();++k){int native=-1;for(int n=0;n<base.view.boneCount;++n)if(scene.Name(mesh.bones[k])==base.bones[n].name&&scene.Name(scene.Parent(mesh.bones[k]))==base.bones[n].parentName)native=n;ids.push_back(native);if(native<0||base.view.Foreign(native))continue;Need(bindings.emplace(native,int(k)).second,"auto-dense-aliased-source-binding");
-    const auto m=Mul(scene.World(mesh.bones[k]),mesh.binds[k]);if(multipart){const int p=recipe.bindingParts[native];Need(p>=0&&p<3,"shared-skin-binding-part");
+    const auto m=Mul(scene.World(mesh.bones[k]),mesh.binds[k]);if(shared){const int p=shared->parts[native];Need(p>=0&&p<3,"shared-skin-binding-part");
       if(!partKnown[p]){partCommon[p]=m;partKnown[p]=true;}else Need(CompatibleNaturalBind(m,partCommon[p],low,high),("shared-skin-incompatible-bind-part-"+std::to_string(p)).c_str());}
-    if(!commonKnown){common=m;commonKnown=true;}else if(!multipart&&!recipe.view.sourceCoatWaist)Need(CompatibleNaturalBind(m,common,low,high),"auto-dense-incompatible-natural-bind-families");}
+    if(!commonKnown){common=m;commonKnown=true;}else if(!shared&&!recipe.view.sourceCoatWaist)Need(CompatibleNaturalBind(m,common,low,high),"auto-dense-incompatible-natural-bind-families");}
   Need(commonKnown,"auto-dense-no-cloth-binding");
-  auto bindTarget=[&](int n){if(bindings.count(n))return;Need(ids.size()<256,"auto-dense-packed-index-overflow");bindings[n]=int(ids.size());ids.push_back(n);out.bindingIds.push_back(n);if(multipart)Need(partKnown[recipe.bindingParts[n]],"shared-skin-part-without-source-bind");auto bind=Mul(Inverse(world[n]),multipart?partCommon[recipe.bindingParts[n]]:common);std::array<float,16> value{};for(int k=0;k<16;++k)value[k]=float(bind[k]);out.binds.push_back(value);};
+  auto bindTarget=[&](int n){if(bindings.count(n))return;Need(ids.size()<256,"auto-dense-packed-index-overflow");bindings[n]=int(ids.size());ids.push_back(n);out.bindingIds.push_back(n);if(shared)Need(partKnown[shared->parts[n]],"shared-skin-part-without-source-bind");auto bind=Mul(Inverse(world[n]),shared?partCommon[shared->parts[n]]:common);std::array<float,16> value{};for(int k=0;k<16;++k)value[k]=float(bind[k]);out.binds.push_back(value);};
+  std::map<int,int> back;
+  if(recipe.view.sourceCoatLegs) {
+    Need(unorm,"coat-back-packed-skin-required");
+    back=CoatBackBindings(scene,mesh,base.view,ids);
+  }
   CoatWaistChart waist;
   if(recipe.view.sourceCoatWaist) {
     Need(SourceInactiveCoat(base.view)&&world.size()==24&&bones.size()==24,"coat-waist-source-contract");
@@ -206,33 +277,59 @@ inline DenseMesh DenseBinding(Package &package,Scene &scene,const MeshView &mesh
   }
   auto vertexData=source.At("m_VertexData");auto packed=Blob(vertexData.At("m_DataSize"));const auto wo=ChannelLayout(source,12),io=ChannelLayout(source,13);
   auto skinSupport=[&](int n){return bones[n].attribute==2||((recipe.view.ribbonSurface||
-      (multipart&&recipe.bindingParts[n]>0))&&bones[n].attribute==1);};
+      (shared&&shared->parts[n]>0))&&bones[n].attribute==1);};
   std::set<std::array<int,2>> edges;for(const auto &f:graph.faces)for(int k=0;k<3;++k){std::array<int,2> e{f[k],f[(k+1)%3]};std::sort(e.begin(),e.end());if(skinSupport(e[0])&&skinSupport(e[1]))edges.insert(e);}for(auto e:graph.lines)if(skinSupport(e[0])&&skinSupport(e[1]))edges.insert(e);
   std::vector<PreciseSkin> oldSkin,newSkin;std::set<int> changed;size_t moving=0,capacitySkipped=0;
   auto skinAttribute=[&](int n){if(recipe.view.ribbonSurface&&base.view.ribbonSource&&n<base.view.boneCount&&RibbonBeltBone(base.bones[n]))return 2;
-    return (recipe.view.resampledPanel||(multipart&&recipe.bindingParts[n]>0))&&n<base.view.boneCount?
+    return (recipe.view.resampledPanel||(shared&&shared->parts[n]>0))&&n<base.view.boneCount?
       (base.bones[n].attribute?base.bones[n].attribute:1):bones[n].attribute;};
   for(size_t n=0;n<mesh.world.size();++n){if((n&255)==0)CheckCancel(package.vfs.cancel);auto original=ReadSkin(mesh,n,unorm);oldSkin.push_back(original);
     Point reference=mesh.world[n],coordinate{};bool panelVertex=false;
     PreciseSkin candidate;
-    if(recipe.view.sourceCoatWaist){double sum=0;for(auto w:mesh.weights[n])sum+=w;for(auto &v:reference)v/=sum;
+    if(!back.empty()) {
+      for(auto term:original) {
+        const auto pair=back.find(term.first);
+        const int dst=pair==back.end()?term.first:pair->second;
+        candidate[dst]+=term.second;
+        Need(candidate[dst]<=65535,"coat-back-merged-weight-overflow");
+      }
+      newSkin.push_back(candidate);
+      if(candidate==original)continue;
+      ++moving;
+    } else if(recipe.view.sourceCoatWaist){double sum=0;for(auto w:mesh.weights[n])sum+=w;for(auto &v:reference)v/=sum;
       candidate=CoatWaistSkin(waist,reference,original,unorm);newSkin.push_back(candidate);
       if(candidate==original)continue;++moving;
     } else {
     if(panel){double sum=0;for(auto w:mesh.weights[n])sum+=w;for(auto &v:reference)v/=sum;
       bool owned=false;for(auto term:original){const int id=ids[term.first];owned|=id>=0&&skinAttribute(id)>0;}
       if(owned){coordinate=panel->Coordinate(reference);panelVertex=coordinate[1]<panel->WaistHeight(coordinate[0])-1e-6;}}
-    PreciseSkin protectedTerms;double total=0;for(auto term:original){const int id=ids[term.first];if(id>=0&&(skinAttribute(id)==2||(panelVertex&&skinAttribute(id)==1)))total+=term.second;else protectedTerms.insert(term);}
-    if(!total||(selected&&!(*selected)[n])||(panel&&!panelVertex)){newSkin.push_back(original);continue;}++moving;const size_t capacity=4-protectedTerms.size();SurfaceWeight best;
-    int sourcePart=-1;std::set<int> sourceColumns;for(auto term:original){const int id=ids[term.first];if(id>=0&&(skinAttribute(id)==2||(panelVertex&&skinAttribute(id)==1))){sourceColumns.insert(multipart&&recipe.bindingParts[id]>0?base.bones[id].column:recipe.view.resampledPanel?recipe.columns[id]:bones[id].column);
-      if(multipart){Need(sourcePart<0||sourcePart==recipe.bindingParts[id],"shared-skin-vertex-multiple-parts");sourcePart=recipe.bindingParts[id];}}}
-    auto permitted=[&](int id){if(multipart&&recipe.bindingParts[id]!=sourcePart)return false;if(recipe.view.ribbonSurface)return bones[id].column>=0&&bones[id].column<5&&
-        (!bindings.count(id)||!protectedTerms.count(bindings.at(id)));for(int c:sourceColumns){int d=std::abs(bones[id].column-c);if(recipe.view.loop)d=(std::min)(d,int(recipe.roots.size())-d);if(d<=(panel?2:sourceSpan))return true;}return false;};
-    if(panel)best=PanelSupport(*panel,coordinate,capacity,permitted);
-    else {
-      if(capacity>=3)for(const auto &f:graph.faces)if(skinSupport(f[0])&&skinSupport(f[1])&&skinSupport(f[2])&&permitted(f[0])&&permitted(f[1])&&permitted(f[2]))ClosestFace(mesh.world[n],points,f,best);
-      if(capacity>=2)for(auto e:edges)if(permitted(e[0])&&permitted(e[1]))ClosestSegment(mesh.world[n],points[e[0]],points[e[1]],e[0],e[1],best);
-      if(capacity==1){++capacitySkipped;newSkin.push_back(original);continue;}
+    PreciseSkin protectedTerms;double total=0;int sourcePart=-1;
+    for(auto term:original) {
+      const int id=ids[term.first];
+      if(shared&&id>=0) {
+        Need(sourcePart<0||sourcePart==shared->parts[id],"shared-skin-vertex-multiple-parts");
+        sourcePart=shared->parts[id];
+      }
+      if(id>=0&&(skinAttribute(id)==2||(panelVertex&&skinAttribute(id)==1)))total+=term.second;
+      else protectedTerms.insert(term);
+    }
+    SurfaceWeight best;
+    const bool sleeveBand=sourcePart>0&&SleeveRootSupport(shared->sleeves[sourcePart-1],
+        points,mesh,n,bindings,protectedTerms,total,best);
+    if(!total||(selected&&!(*selected)[n])||(panel&&!panelVertex)){newSkin.push_back(original);continue;}
+    ++moving;
+    if(!sleeveBand) {
+      const size_t capacity=4-protectedTerms.size();
+      std::set<int> sourceColumns;for(auto term:original){const int id=ids[term.first];if(id>=0&&!protectedTerms.count(term.first))
+        sourceColumns.insert(sourcePart>0?base.bones[id].column:recipe.view.resampledPanel?recipe.columns[id]:bones[id].column);}
+      auto permitted=[&](int id){if(shared&&shared->parts[id]!=sourcePart)return false;if(recipe.view.ribbonSurface)return bones[id].column>=0&&bones[id].column<5&&
+          (!bindings.count(id)||!protectedTerms.count(bindings.at(id)));for(int c:sourceColumns){int d=std::abs(bones[id].column-c);if(recipe.view.loop)d=(std::min)(d,int(recipe.roots.size())-d);if(d<=(panel?2:sourceSpan))return true;}return false;};
+      if(panel)best=PanelSupport(*panel,coordinate,capacity,permitted);
+      else {
+        if(capacity>=3)for(const auto &f:graph.faces)if(skinSupport(f[0])&&skinSupport(f[1])&&skinSupport(f[2])&&permitted(f[0])&&permitted(f[1])&&permitted(f[2]))ClosestFace(mesh.world[n],points,f,best);
+        if(capacity>=2)for(auto e:edges)if(permitted(e[0])&&permitted(e[1]))ClosestSegment(mesh.world[n],points[e[0]],points[e[1]],e[0],e[1],best);
+        if(capacity==1){++capacitySkipped;newSkin.push_back(original);continue;}
+      }
     }
     Need(!best.terms.empty(),"auto-dense-free-surface-has-no-support");for(auto t:best.terms)bindTarget(t.first);candidate=RedistributeSkin(protectedTerms,best,total,bindings,unorm);newSkin.push_back(candidate);
     if(recipe.view.resampledPanel&&protectedTerms.empty()){
@@ -259,7 +356,7 @@ inline DenseMesh DenseBinding(Package &package,Scene &scene,const MeshView &mesh
     auto writeSlot=[&](size_t at,int bone,double weight){const auto w=wo.first+n*wo.second+at*weightBytes,i=io.first+n*io.second+at*indexBytes;Need(w+weightBytes<=packed.size()&&i+indexBytes<=packed.size(),"auto-dense-skin-byte-range");uint32_t bits=uint32_t(weight);if(floating){const float value=float(weight);memcpy(&bits,&value,4);}for(size_t b=0;b<weightBytes;++b)packed[w+b]=uint8_t(bits>>(8*b));for(size_t b=0;b<indexBytes;++b)packed[i+b]=uint8_t(uint32_t(bone)>>(8*b));};
     for(auto term:candidate){Need(term.first>=0&&term.first<256,"auto-dense-index-range");writeSlot(slot++,term.first,term.second);}for(;slot<4;++slot)writeSlot(slot,0,0);
   }
-  if(changed.empty()||(out.binds.empty()&&!recipe.view.sourceCoatWaist))return {};
+  if(changed.empty()||(out.binds.empty()&&!recipe.view.sourceCoatWaist&&back.empty()))return {};
   Need(changed.size()<=8192&&capacitySkipped*4<=moving,"auto-dense-insufficient-rebind-coverage");config.skinVertices=int(changed.size());
   if(unorm)out.weights.resize(newSkin.size());else out.floatWeights.resize(newSkin.size());out.indices.resize(newSkin.size());for(size_t n=0;n<newSkin.size();++n){size_t k=0;for(auto t:newSkin[n]){if(unorm)out.weights[n][k]=uint16_t(t.second);else out.floatWeights[n][k]=float(t.second);out.indices[n][k++]=uint8_t(t.first);}}
   std::vector<Matrix> allBind=mesh.binds;for(auto a:out.binds){Matrix m{};std::copy(a.begin(),a.end(),m.begin());allBind.push_back(m);}
@@ -451,6 +548,26 @@ inline void LongPanelContactFaces(DenseRecipe &out,const std::vector<Point> &poi
 }
 #include "cloth_asset_strip_width.h"
 namespace eiem_cloth_asset {
+// The higher coat mounts add a different path length to each column. BBC
+// shares one curve, so use the median extra length of the original free
+// points as the new origin. Never inflate the source envelope.
+inline void RebaseUpperCoatRadius(DenseRecipe &out,const std::vector<ClothBoneAsset> &source,
+    const std::vector<Point> &points,const std::vector<double> &lengths,double maximum) {
+  const auto old=NativeFixedPathLengths(source,points);
+  const double originalMax=*std::max_element(old.begin(),old.end());
+  std::vector<double> offsets;
+  for(size_t n=0;n<old.size();++n)if(source[n].attribute==2)offsets.push_back(lengths[n]-old[n]);
+  Need(offsets.size()==27&&originalMax>0&&maximum>originalMax,"coat-depth-source");
+  std::sort(offsets.begin(),offsets.end());
+  const double offset=offsets[offsets.size()/2];
+  Need(offsets.front()>0&&offset<maximum,"coat-depth-mounts");
+  out.view.authoredRadiusCurve=out.radiusCurve;
+  const auto &curve=out.view.authoredRadiusCurve;
+  for(int n=0;n<16;++n) {
+    const double depth=std::clamp((maximum*n/15.-offset)/originalMax,0.,1.);
+    out.radiusCurve[n]=(std::min)(curve[n],CurveAt(curve,depth));
+  }
+}
 inline std::shared_ptr<DenseRecipe> GenerateDenseCandidate(Package &package,Scene &scene,int64_t component,eiem_cloth_cache::Profile &base,const std::vector<int64_t> &ids,const std::vector<MeshView> &meshes,
     const std::vector<std::vector<unsigned char>> &selected,const std::vector<int> &groups,int refinement=2,bool allowStripWidth=true,bool deferredSkin=false) {
   Need(selected.empty()||selected.size()==meshes.size(),"auto-density-region-input");
@@ -491,6 +608,7 @@ inline std::shared_ptr<DenseRecipe> GenerateDenseCandidate(Package &package,Scen
   for(auto &chain:chains){while(!chain.empty()&&chain.back()<0)chain.pop_back();Need(chain.size()>=2,"auto-density-source-chain");for(size_t d=1;d<chain.size();++d)Need(chain[d]>=0&&chain[d-1]>=0,"auto-density-source-chain");}
   const auto originalLengths=NativeFixedPathLengths(bones,points);const double maxLength=*std::max_element(originalLengths.begin(),originalLengths.end());
   Need(maxLength>1e-6,"auto-density-zero-move-length");
+  if(upperCoat)RebaseUpperCoatRadius(*out,base.bones,points,originalLengths,maxLength);
   const int pairs=p.loop?p.rootCount:p.rootCount-1;
   size_t addedCount=0;for(int c=0;c<pairs;++c){if(!groups.empty()&&groups[c]!=groups[c+1]){addedCount+=2;continue;}const size_t length=(std::min)(chains[c].size(),chains[(c+1)%p.rootCount].size());addedCount+=length*(divisions-1);for(size_t d=1;d<length;++d)maxSpacing=(std::max)(maxSpacing,Distance(points[chains[c][d]],points[chains[(c+1)%p.rootCount][d]]));}
   Need(maxSpacing>.05,"auto-density-original-spacing-sufficient");Need(p.boneCount+addedCount<=128,"auto-density-particle-budget");const auto prefix="EIEM_Auto_"+std::string(p.signature).substr(0,12)+"_";

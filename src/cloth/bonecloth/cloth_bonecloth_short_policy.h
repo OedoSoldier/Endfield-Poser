@@ -3,7 +3,8 @@
 #include <cstring>
 namespace eiem_cloth_asset {
 inline bool SourceShortSkin(const char *prefab,const char *component) {
-  return prefab&&component&&!strcmp(prefab,"b43214b58fa424b28b4d03fa186c36ee847b917fcc842cef6a9f751ebd78c14e")&&
+  return prefab&&component&&(!strcmp(prefab,"b43214b58fa424b28b4d03fa186c36ee847b917fcc842cef6a9f751ebd78c14e")||
+      !strcmp(prefab,"9b45eccf9e1569f722639bfc288ae16d22454b2f43eed2afa403c5e323bc367b"))&&
       !strcmp(component,"MC_SkirtShort");
 }
 inline bool SourceShortContract(const ClothBoneProfile &p) {

@@ -159,7 +159,8 @@ static bool ClothBoneCandidateColliderOmitted(const ClothBoneRuntime &s,size_t n
   // and collider objects remain untouched for other components and restoration.
   const bool thigh=s.local.requested&&s.local.recipe&&s.profile&&s.local.recipe==s.profile->generatedLocal&&
       s.local.recipe->CoatLegCoverage()&&eiem_cloth_asset::SourceCoatThighCollider(*s.profile,n);
-  return thigh||contains(s.local.contactColliderOmissions)||contains(s.partnerColliderOmissions)||contains(s.local.apronLayer.omitted);
+  const bool waist=n==ClothMingheWaistSlot&&s.profile&&ClothMingheWaistSource(*s.profile);
+  return thigh||waist||contains(s.local.contactColliderOmissions)||contains(s.partnerColliderOmissions)||contains(s.local.apronLayer.omitted);
 }
 static bool ClothBoneOriginalColliderRequired(size_t n,void *process,bool restoring) {
   const auto &s=ClothBoneState();

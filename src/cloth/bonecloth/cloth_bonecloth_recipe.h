@@ -133,9 +133,21 @@ struct ClothBoneLocalRecipe {
       tetherStretch==0&&bendingStiffness<0&&rootRotation<0;}
   const eiem_cloth_graph::OrderContract *nativeGraphOrder=nullptr;
   bool RetainsSourceReference() const {return CoatWaistSkinOnly()||NativeBodyOnly()||ForkCoatGraphOnly();}
-  bool RetainsBindings() const {return CoatWaistSkinOnly();}
+  bool CoatBackSkin() const {
+    if(!sourceCoatLegs||!runtimeGenerated||!multipleLod||loop||separatedPanels!=3||separatedWidth||
+        originalCount!=47||originalRoots!=7||addedCount!=4||rootCount!=11||depth!=6||
+        !eiem_cloth_asset::SourceCoatBack(prefabSha,baseSignature)||!meshes||meshCount!=5||
+        sourceShortSkin||sourceCoatWaist||FittedSkin()||resampledPanel||ribbonSurface||SharedSkin())return false;
+    for(int k=0;k<5;++k) {
+      const auto &m=meshes[k];
+      if(!m.renderer||strcmp(m.renderer,eiem_cloth_asset::CoatBackRenderers[k])||m.bindingCount||
+          m.skinVertices<=0||!m.generatedWeights||!m.generatedIndices||!m.generatedBytes)return false;
+    }
+    return true;
+  }
+  bool RetainsBindings() const {return CoatWaistSkinOnly()||CoatBackSkin();}
   bool CoatLegCoverage() const {
-    if(!sourceCoatLegs||!runtimeGenerated||nativeLayer||meshCount||!bodyCoverage||!bodyAsset||!bodyAsset->bones||
+    if(!sourceCoatLegs||!runtimeGenerated||nativeLayer||(meshCount&&!CoatBackSkin())||!bodyCoverage||!bodyAsset||!bodyAsset->bones||
         bodySphereCount!=4||!bodySpheres||!eiem_cloth_asset::SourceOriginalCoverageCoat(prefabSha,"MC_Endminm_Coat"))return false;
     const char *names[]{"Bip001_L_Calf","Bip001_R_Calf","Bip001_L_Thigh","Bip001_R_Thigh"};
     const char *parents[]{"Bip001_L_Thigh","Bip001_R_Thigh","Bip001_Pelvis","Bip001_Pelvis"};
@@ -163,6 +175,7 @@ struct ClothBoneLocalRecipe {
       tetherStretch==0&&bendingStiffness<0&&rootRotation<0;}
   bool NativePanelsOnly() const {return runtimeGenerated&&separatedPanels>=2&&separatedPanels<=ClothBoneMaxSeparatedPanels&&!loop&&
       !separatedWidth&&meshCount==0&&(!bodyCoverage||(nativeLayer==2&&bodyAsset&&bodySphereCount==2)||CoatLegCoverage())&&!FittedSkin()&&!sourceShortSkin&&!resampledPanel&&!ribbonSurface;}
+  bool UpperCoatPanels() const {return (NativePanelsOnly()||CoatBackSkin())&&CoatLegCoverage();}
   bool NativeRibbonWidth() const {return runtimeGenerated&&separatedWidth&&separatedPanels==3&&!loop&&
       originalCount==45&&originalRoots==7&&depth==6&&addedCount==74&&rootCount==23&&meshCount>0&&meshCount<=8&&
       !bodyCoverage&&!nativeLayer&&!FittedSkin()&&!sourceShortSkin&&!resampledPanel&&!ribbonSurface;}
@@ -176,6 +189,8 @@ struct ClothBoneLocalRecipe {
   const ClothBoneResponseFrame *responses=nullptr;int responseCount=0;
   const ClothBoneResponsePoint *responsePoints=nullptr;int responsePointCount=0;
   const ClothBoneResponseFace *responseFaces=nullptr;int responseFaceCount=0;
+  // Untouched 16-sample input for candidates that remap collision depth.
+  std::array<float,16> authoredRadiusCurve{};
   int Total() const {return originalCount+addedCount;}
 };
 inline bool ClothGeneratedLayerPair(const ClothBoneProfile &outer,const ClothBoneProfile &inner) {

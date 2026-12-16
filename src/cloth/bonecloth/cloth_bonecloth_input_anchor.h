@@ -62,8 +62,8 @@ static bool ClothBoneCoatPoseSize(const ClothBoneRuntime &s) {
   if(!s.profile)return false;
   if(s.profile->runtimeSeparatedCoat)return ClothBoneSeparatedCoatRecipe(s)&&s.bones.size()==size_t(s.local.recipe->Total());
   if(eiem_cloth_asset::SourceUpperCoatFront(*s.profile))return s.local.requested&&s.local.recipe&&
-      s.local.recipe==s.profile->generatedLocal&&s.local.recipe->NativePanelsOnly()&&s.local.recipe->CoatLegCoverage()&&
-      s.local.layers.empty()&&s.bones.size()==size_t(s.local.recipe->Total());
+      s.local.recipe==s.profile->generatedLocal&&s.local.recipe->UpperCoatPanels()&&
+      s.local.layers.size()==size_t(s.local.recipe->meshCount)&&s.bones.size()==size_t(s.local.recipe->Total());
   return s.bones.size()==size_t(s.profile->boneCount);
 }
 static bool ClothBoneSaveInputLease(int slot) {

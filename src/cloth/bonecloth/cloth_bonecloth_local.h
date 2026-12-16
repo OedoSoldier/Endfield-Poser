@@ -34,7 +34,7 @@ static bool ClothBoneLocalVisible() {
   auto &s=ClothBoneState();auto &local=s.local;auto &layers=local.layers;
   if(local.recipe->RetainsBindings()) {
     if(layers.size()!=size_t(local.recipe->meshCount)||!s.profile||s.renderers.size()!=size_t(s.profile->rendererCount))return false;
-    // Retained skin is not replaced: an off-screen squad member is still a valid
+    // Retained bindings belong to the same renderer. An off-screen member is a valid
     // owner. Keep enabled/identity checks; native team culling remains in charge.
     for(size_t k=0;k<s.renderers.size();++k){ClothBoneLocalMeshState source{};source.renderer=int(k);if(ClothBoneLocalMeshEnabled(source,false))return true;}
     return false;
@@ -61,7 +61,7 @@ static bool ClothBoneLocalProfile(ClothBoneRuntime &s) {
       (r.meshCount<1&&!r.NativeSkinRetained()) || r.meshCount>16 || (r.crossCount<1&&!r.RetainsSourceReference()&&!r.SharedSupplier()) || r.crossCount>256 ||
       (s.profile->candidateIgnoredCount&&!r.runtimeGenerated) || (l.recipe==&ClothRingRecipe &&
       (strcmp(ClothLocalBaseSignature,ClothInnerBaseSignature) || strcmp(ClothLocalSignature,ClothInnerPrimarySignature)))) return false;
-  if(r.separatedPanels&&!r.NativeSkinRetained()&&!r.NativeRibbonWidth())return false;
+  if(r.separatedPanels&&!r.NativeSkinRetained()&&!r.NativeRibbonWidth()&&!r.CoatBackSkin())return false;
   if(r.separatedWidth&&(!r.NativeRibbonWidth()||!eiem_cloth_asset::SourceLegRibbonWidth(*s.profile)))return false;
   if(r.sourceCoatWaist&&(!r.CoatWaistSkinOnly()||!eiem_cloth_asset::SourceInactiveCoat(*s.profile)))return false;
   if(r.sourceBodyOnly&&(!r.NativeBodyOnly()||!s.profile->runtimeBodyOnly||!eiem_cloth_asset::SourceBodyContact(s.profile->prefabSha,s.profile->component)))return false;
@@ -70,7 +70,7 @@ static bool ClothBoneLocalProfile(ClothBoneRuntime &s) {
   if(s.profile->runtimeBodyOnly&&!r.NativeBodyOnly())return false;
   if(s.profile->runtimeSeparatedCoat&&(!r.NativePanelsOnly()||!eiem_cloth_asset::SourceSeparatedCoat(*s.profile)))return false;
   if(eiem_cloth_asset::SourceOriginalCoverageCoat(s.profile->prefabSha,s.profile->component)&&
-      (!r.NativePanelsOnly()||!r.CoatLegCoverage()))return false;
+      !r.UpperCoatPanels())return false;
   if(r.sourceCoatLegs&&(!r.CoatLegCoverage()||!eiem_cloth_asset::SourceCoatThighColliders(*s.profile)))return false;
   if(r.sourceForkCoat&&(!r.ForkCoatGraphOnly()||!eiem_cloth_asset::SourceForkCoatFront(*s.profile)))return false;
   l.assets.assign(s.profile->bones,s.profile->bones+s.profile->boneCount);
@@ -227,7 +227,9 @@ static bool ClothBoneLocalCreate() {
   if(recipe.resampledPanel)Log("[CLOTH-AUTO] stage=long-panel-prepared component=%s sourceIdentities=40 sourceParticleWrites=0 privateColumns=%d privateRows=%d privateFixed=%d privateMove=%d fittedBodyShapes=%d proximalSpheres=12 calfCapsules=2 originalCapsuleWrites=0 upperAttachmentRing=source-wrapper upperAnchorSkinVertices=%zu contactRadius=%g sourceAngleRetained=1 contourMaterialReadback=pending faceBendingReadback=pending nativeReadback=pending visualVerified=0",s.profile->component,ClothLongPanelColumns,ClothLongPanelRows,ClothLongPanelColumns,ClothLongPanelParticles-ClothLongPanelColumns,recipe.bodySphereCount,recipe.upperAnchorSkinVertices,recipe.fittedContactRadius);
   if(recipe.sourcePanelFit){int released=0,waist=0;for(int n=0;n<s.profile->boneCount;++n){released+=eiem_cloth_asset::SourcePanelRelease(*s.profile,n);waist+=l.assets[n].attribute==1&&l.assets[n].depth==0;}
     Log("[CLOTH-AUTO] stage=source-panel-prepared component=%s internalFixedToMove=%d sourceFixedWaistRoots=%d verifiedSourceWaists=%d commonLayerSkin=1 originalBodyCollidersRetained=1 selectionRestore=original-snapshot nativeReadback=pending visualVerified=0",s.profile->component,released,waist,eiem_cloth_asset::SourcePanelPromotedCount(*s.profile));}
-  if(recipe.RetainsBindings())Log("[CLOTH-AUTO] stage=coat-waist-prepared component=%s meshes=%d addedBones=%d waistSkinTransition=1 originalPaletteRetained=1 nativeReadback=pending visualVerified=0",s.profile->component,recipe.meshCount,recipe.addedCount);
+  if(recipe.CoatBackSkin())Log("[CLOTH-AUTO] stage=coat-back-skin-prepared component=%s panels=%d privateMeshes=%d originalPaletteRetained=1 nativeReadback=pending visualVerified=0",
+      s.profile->component,recipe.separatedPanels,recipe.meshCount);
+  if(recipe.CoatWaistSkinOnly())Log("[CLOTH-AUTO] stage=coat-waist-prepared component=%s meshes=%d addedBones=%d waistSkinTransition=1 originalPaletteRetained=1 nativeReadback=pending visualVerified=0",s.profile->component,recipe.meshCount,recipe.addedCount);
   if(recipe.SharedSupplier())Log("[CLOTH-SLEEVE] stage=single-chain-prepared component=%s sourceIdentities=7 sourceParticleWrites=0 particles=30 fixedPoints=2 links=29 faces=0 crossConstraints=0 reference=offline-garment-straight-axis originalSkinPreservedUntilPublish=1 nativeReadback=pending visualVerified=0",s.profile->component);
   if(recipe.sourceForkCoat)Log("[CLOTH-AUTO] stage=coat-graph-prepared component=%s addedTorso=0 originalSkinRetained=1 sourceCollidersRetained=1 calfSupplement=pending nativeReadback=pending visualVerified=0",s.profile->component);
   if(recipe.NativeBodyOnly())Log("[CLOTH-AUTO] stage=body-contact-prepared component=%s points=%d sourceLines=%d addedThighCapsules=%d sourceReferenceRetained=1 originalSkinRetained=1 originalCapsuleWrites=0 nativeReadback=pending visualVerified=0",s.profile->component,l.profile.EffectiveCount(),recipe.graphs[0].lineCount,recipe.bodySphereCount);
@@ -458,6 +460,8 @@ static bool ClothBoneLocalPublish(bool *bindingChecked) {
   if(l.recipe->sourceForkCoat)Log("[CLOTH-AUTO] stage=coat-graph-active component=%s team=%d addedTorso=0 calfSupplement=%zu nativeOutputFrames=%u originalSkinRetained=1 visualVerified=0",s.profile->component,s.team[1],s.calfColliders.size(),l.solverFrames);
   if(l.recipe->NativeBodyOnly())Log("[CLOTH-AUTO] stage=body-contact-active component=%s Process=%p team=%d points=%d sourceLines=%d addedThighCapsules=%d nativeOutputFrames=%u originalBBC=1 originalSkinRetained=1 sourceReferenceRetained=1 visualVerified=0",s.profile->component,CollisionGc(s.process[1]),s.team[1],l.profile.EffectiveCount(),l.recipe->graphs[0].lineCount,l.recipe->bodySphereCount,l.solverFrames);
   if(l.recipe->sourceShortSkin)Log("[CLOTH-AUTO] stage=short-skin-active component=%s team=%d points=%d faces=%d outputFrames=%u visibleFixedToMove=4 leasedSideBones=%d closedSurface=%d sharedRendererWrites=0 visualVerified=0",s.profile->component,s.team[1],l.profile.EffectiveCount(),l.profile.FaceCount(),l.solverFrames,s.profile->sourceBranchCount,l.recipe->sourceShortSides);
+  if(l.recipe->CoatBackSkin())Log("[CLOTH-AUTO] stage=coat-back-skin-active component=%s team=%d panels=%d privateMeshes=%d originalBindings=1 ignoredTransformsWritten=0 visualVerified=0",
+      s.profile->component,s.team[1],l.recipe->separatedPanels,l.recipe->meshCount);
   if(l.recipe->NativePanelsOnly())Log("[CLOTH-AUTO] stage=separated-panels-active component=%s Process=%p team=%d panels=%d points=%d nativeFaces=%d nativeOutputFrames=%u originalSkinRetained=1 rendererWrites=0 visualVerified=0",
       s.profile->component,CollisionGc(s.process[1]),s.team[1],l.recipe->separatedPanels,l.profile.EffectiveCount(),l.profile.FaceCount(),l.solverFrames);
   if(l.recipe->NativeRibbonWidth())Log("[CLOTH-AUTO] stage=strip-width-active component=%s Process=%p team=%d ribbons=2 points=%d nativeFaces=%d privateMeshes=%d nativeOutputFrames=%u bodyCapsuleWrites=0 fixedSkinRetained=1 shoulderSkinRetained=1 visualVerified=0",
@@ -474,7 +478,7 @@ static bool ClothBoneLocalPublish(bool *bindingChecked) {
   if(s.contactPartner>=0&&s.contactPartner<s_clothBoneCount&&s_clothBoneSlots[s.contactPartner].supportCreated)
     Log("[CLOTH-BONE-SURFACE] stage=merged-skin-published recipe=%s partnerTeam=%d supportPoints=%zu singleRendererPublisher=1 originalFixedTermsPreserved=1 innerSkinPreserved=1 naturalShapePreserved=1 visualVerified=0",
         ClothPartnerSurfaceSignature,s_clothBoneSlots[s.contactPartner].team[1],std::size(ClothPartnerSurfaceBones));
-  ClothBoneNote(l.recipe->sourceForkCoat?"active-original-BBC-coat-graph-native-colliders":l.recipe->NativeBodyOnly()?"active-original-BBC-Line-Point-fitted-thigh-contact":l.recipe->CoatWaistSkinOnly()?"active-original-BBC-coat-waist-skin":l.recipe->sourceShortSkin?"active-original-BBC-short-visible-skin":l.recipe->NativePanelsOnly()?"active-separated-native-panels-original-skin":l.recipe->NativeRibbonWidth()?"active-original-BBC-isolated-ribbon-width-skin":l.recipe->sourceApronFit?"active-content-fitted-fixed-apron-original-BBC":l.recipe->sourcePanelFit?"active-content-fitted-waist-panels-original-BBC":l.recipe->runtimeGenerated?"active-runtime-generated-simple-BoneCloth-surface":l.recipe->rootSkinTransition?"active-original-BBC-open-strip-skin-candidate":"active-original-BBC-joint-chart-two-layer-skin-candidate");return true;
+  ClothBoneNote(l.recipe->sourceForkCoat?"active-original-BBC-coat-graph-native-colliders":l.recipe->NativeBodyOnly()?"active-original-BBC-Line-Point-fitted-thigh-contact":l.recipe->CoatWaistSkinOnly()?"active-original-BBC-coat-waist-skin":l.recipe->sourceShortSkin?"active-original-BBC-short-visible-skin":l.recipe->CoatBackSkin()?"active-upper-coat-back-skin":l.recipe->NativePanelsOnly()?"active-separated-native-panels-original-skin":l.recipe->NativeRibbonWidth()?"active-original-BBC-isolated-ribbon-width-skin":l.recipe->sourceApronFit?"active-content-fitted-fixed-apron-original-BBC":l.recipe->sourcePanelFit?"active-content-fitted-waist-panels-original-BBC":l.recipe->runtimeGenerated?"active-runtime-generated-simple-BoneCloth-surface":l.recipe->rootSkinTransition?"active-original-BBC-open-strip-skin-candidate":"active-original-BBC-joint-chart-two-layer-skin-candidate");return true;
 }
 static bool ClothBoneLocalCleanupWait(const char *reason,int item) {
   auto &s=ClothBoneState();auto &l=s.local;const auto now=GetTickCount64();

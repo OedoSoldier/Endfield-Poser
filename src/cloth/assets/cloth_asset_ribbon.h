@@ -1,7 +1,7 @@
 #pragma once
 namespace eiem_cloth_asset {
 inline bool RibbonSource(Scene &s,int64_t id) {
-  return s.file.sha=="d911c12a646d6f4c3f5068b63768c38b6a6a13c6fa2d58710c2b42ead69beda4"&&s.Name(id)=="MC_Seraph_Skirt_Ribbon";
+  return SourceSeraphRibbon(s.file.sha.c_str(),s.Name(id).c_str());
 }
 inline std::shared_ptr<eiem_cloth_cache::Profile> GenerateRibbon(Package &package,Scene &s,int64_t id,const Query &query,std::shared_ptr<DenseRecipe> &recipe) {
   Need(RibbonSource(s,id),"ribbon-source-identity");const auto &obj=s.file.Get(id),&sd=obj.At("serializeData"),&sd2=obj.At("serializeData2");

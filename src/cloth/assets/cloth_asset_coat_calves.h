@@ -49,9 +49,35 @@ inline void ConfigureCoatLegs(Package &package,Scene &scene,const Query &query,c
   for(size_t n=0;n<m.bones.size();++n){ClothBoneBinding b{out.String(scene.Name(m.bones[n])),out.String(scene.Name(scene.Parent(m.bones[n]))),-1,{}};
     for(int k=0;k<16;++k)b.bind[k]=float(m.binds[n][k]);out.bodyBindings.push_back(b);}
   out.bodySpheres=std::move(shapes);r.bodyCoverage=r.sourceCoatLegs=true;
-  const auto identity=std::string(r.signature)+"\nendminm-calf-envelope-v1-symmetric-thighs-straight-v2-legs-only-v3\n"+m.sourceHash;
+  const auto identity=std::string(r.signature)+"\nendminm-calf-envelope-v1-symmetric-thighs-straight-v2-legs-only-depth-rebased-v4\n"+m.sourceHash;
   r.signature=out.String(Digest(Bytes(identity.begin(),identity.end())));out.Link();
   Need(r.NativePanelsOnly()&&r.CoatLegCoverage(),"coat-leg-generated-contract");
-  out.densityReport+=" addedCalfCapsules=2 replacedThighCapsules=2 addedPelvisCapsules=0 addedChestWaistCapsules=0 calfSamples="+std::to_string(selected)+" originalSkinRetained=1 sourceCapsuleWrites=0 contactAndVisual=pending";
+  out.densityReport+=" addedCalfCapsules=2 replacedThighCapsules=2 addedPelvisCapsules=0 addedChestWaistCapsules=0 calfSamples="+std::to_string(selected)+" sourceCapsuleWrites=0 contactAndVisual=pending";
+}
+inline void ConfigureCoatBack(Package &package,Scene &scene,const eiem_cloth_cache::Profile &base,
+    const std::vector<MeshView> &meshes,DenseRecipe &out) {
+  auto &r=out.view;
+  if(!SourceCoatBack(base.view.prefabSha,base.view.signature))return;
+  Need(SourceUpperCoatFront(base.view)&&r.NativePanelsOnly()&&r.CoatLegCoverage(),"coat-back-panel-policy");
+  std::vector<ClothBoneAsset> bones=base.bones;
+  bones.insert(bones.end(),out.added.begin(),out.added.end());
+  const auto identity=std::string(r.signature)+"\ncoat-back-paired-bindings-v1";
+  r.signature=out.String(Digest(Bytes(identity.begin(),identity.end())));
+  size_t changed=0,bytes=0;
+  for(const char *name:CoatBackRenderers) {
+    const MeshView *source=nullptr;
+    for(const auto &m:meshes)if(m.name==name) {
+      Need(!source,"coat-back-ambiguous-renderer");source=&m;
+    }
+    Need(source&&source->sourceHash==(!strcmp(name,CoatBackRenderers[0])?
+        "a46231fc6ccf9e18eb133980e6d0073004665d10c75992ba7c258258cfb50eeb":
+        "1f05537ffe96267d1e99e1019736acc3588e348cb646a38897be1321cdddc601"),"coat-back-mesh-source");
+    auto m=DenseBinding(package,scene,*source,base,out,{},{},bones,{});
+    Need(m.view.skinVertices>0&&!m.payload.empty()&&m.binds.empty()&&m.bindingIds.empty(),"coat-back-bindings");
+    bytes+=m.payload.size();changed+=m.view.skinVertices;out.meshes.push_back(std::move(m));
+  }
+  Need(eiem_cloth_resource::Fits(bytes,eiem_cloth_resource::RuntimeBytes),"coat-back-private-budget");
+  out.Link();Need(r.CoatBackSkin()&&r.CoatLegCoverage(),"coat-back-private-contract");
+  out.densityReport+=" backFoldMeshes=5 backFoldVertices="+std::to_string(changed)+" appendedBindings=0";
 }
 }

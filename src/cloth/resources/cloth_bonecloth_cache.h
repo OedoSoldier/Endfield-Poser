@@ -2,6 +2,7 @@
 #include "../bonecloth/cloth_bonecloth_short_policy.h"
 #include "../bonecloth/cloth_bonecloth_profile.h"
 #include "../bonecloth/cloth_bonecloth_coat_source.h"
+#include "../bonecloth/cloth_bonecloth_panel_policy.h"
 #include "../bonecloth/cloth_bonecloth_body_source.h"
 #include "../bonecloth/cloth_bonecloth_sleeve_source.h"
 #include "../bonecloth/cloth_bonecloth_graph_order.h"
@@ -99,8 +100,8 @@ inline void Validate(const Profile &s) {
       p.prebuildId&&!strcmp(p.prebuildId,"0226bd67")&&eiem_cloth_asset::SourceBodyContact(p.prefabSha,p.component)&&
       !p.runtimeFixedForks&&!p.runtimeForkCoat&&!p.candidateAttributes&&!p.inputAnchorCount&&!p.sourceBranchCount&&
       !p.candidateIgnoredCount&&!p.ownershipCount&&p.nativeGraphCount==1));
-  const bool ribbon=p.ribbonSource&&p.runtimeGenerated&&!p.loop&&p.rootCount==1&&p.boneCount==9&&p.depth==5&&p.prefabSha&&p.component&&
-      !strcmp(p.prefabSha,"d911c12a646d6f4c3f5068b63768c38b6a6a13c6fa2d58710c2b42ead69beda4")&&!strcmp(p.component,"MC_Seraph_Skirt_Ribbon");
+  const bool ribbon=p.ribbonSource&&p.runtimeGenerated&&!p.loop&&p.rootCount==1&&p.boneCount==9&&p.depth==5&&
+      eiem_cloth_asset::SourceSeraphRibbon(p.prefabSha,p.component);
   const bool sleeve=eiem_cloth_asset::JsspsiSleeveSource(p);
   Require(!p.runtimeSleeve||sleeve);
   Require(!p.ribbonSource||ribbon);Require((p.rootCount>=2||ribbon||sleeve) && (!p.loop||p.rootCount>=3) && p.EffectiveCount()<=128 && p.EffectiveCount()<=p.boneCount);

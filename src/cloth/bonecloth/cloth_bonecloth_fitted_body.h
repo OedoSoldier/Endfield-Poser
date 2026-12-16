@@ -46,7 +46,7 @@ static bool ClothBoneFittedBodyCreate() {
   const bool longSkirt=s.profile&&r.resampledPanel&&eiem_cloth_asset::SourceSeraphPanel(*s.profile)&&r.bodySphereCount==14;
   const bool thighs=s.profile&&s.profile->runtimeBodyOnly&&eiem_cloth_asset::SourceBodyContact(s.profile->prefabSha,s.profile->component)&&r.NativeBodyOnly();
   const bool coat=s.profile&&eiem_cloth_asset::SourceOriginalCoverageCoat(s.profile->prefabSha,s.profile->component)&&
-      r.NativePanelsOnly()&&r.CoatLegCoverage();
+      r.UpperCoatPanels();
   const bool sleeve=s.profile&&eiem_cloth_asset::JsspsiSleeveSource(*s.profile)&&r.SharedSupplier();
   if(!l.requested||!s.profile||!r.runtimeGenerated||!r.bodyCoverage||(!panels&&!longSkirt&&!thighs&&!coat&&!sleeve)||
       !r.bodyAsset||!r.bodySpheres||l.fittedBodyCreated||!l.fittedBody.empty()||

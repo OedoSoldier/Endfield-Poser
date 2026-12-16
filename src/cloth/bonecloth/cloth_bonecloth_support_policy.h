@@ -14,9 +14,13 @@ static bool ClothBonePanelPointBody(const ClothBoneRuntime &s) {
       eiem_cloth_asset::SourcePanelContract(*s.profile)&&r->originalCount==33&&r->addedCount==64&&
       r->rootCount==24&&r->depth==4&&r->loop&&!r->resampledPanel;
 }
+static bool ClothBoneJacketPointBody(const ClothBoneRuntime &s) {
+  return s.profile&&!s.local.requested&&s.contactConsumer<0&&s.contactPartner<0&&!s.supportCreated&&
+      (eiem_cloth_asset::SourceSweetpieJacket(*s.profile)||eiem_cloth_asset::SourceMiminoJacket(*s.profile));
+}
 static bool ClothBonePointBody(const ClothBoneRuntime &s) {
   return s.supportPointCollision || ClothBoneApronPointBody(s) || ClothBonePanelPointBody(s) ||
-      ClothBoneForkCoat(s) ||
+      ClothBoneForkCoat(s) || ClothBoneJacketPointBody(s) ||
       (s.profile&&s.profile->runtimeBodyOnly&&s.local.requested&&s.local.recipe&&s.local.recipe->NativeBodyOnly());
 }
 static const char *ClothBoneBodyMode(const ClothBoneRuntime &s) {

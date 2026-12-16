@@ -79,7 +79,8 @@ static ClothRef ClothBoneLocalBindingRef(const ClothBoneRuntime &s,int id) {
 static bool ClothBoneLocalBindingMapFor(const ClothBoneRuntime &s,const ClothBoneLocalMeshConfig &c,const ClothBoneRendererAsset &a) {
   if(s.local.recipe&&s.local.recipe->SharedSkin()&&!s.local.recipe->sharedSkinSupplier&&!ClothBoneSharedTeamsValid(s))return false;
   const bool retained=s.local.recipe&&s.profile&&
-      (s.local.recipe->CoatWaistSkinOnly()&&eiem_cloth_asset::SourceInactiveCoat(*s.profile));
+      ((s.local.recipe->CoatWaistSkinOnly()&&eiem_cloth_asset::SourceInactiveCoat(*s.profile))||
+       (s.local.recipe->CoatBackSkin()&&eiem_cloth_asset::SourceUpperCoatFront(*s.profile)));
   if(c.bindingCount<0||c.bindingCount>256||(c.bindingCount==0?!retained:!c.bindingNativeIndices))return false;
   bool paired=false;
   for(int n=0;n<c.bindingCount;++n)if(c.bindingNativeIndices[n]<0) {

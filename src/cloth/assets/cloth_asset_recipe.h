@@ -75,7 +75,7 @@ inline void ResolveGeneratedRenderers(Generated &result) {
   result.profiles.erase(std::remove_if(result.profiles.begin(),result.profiles.end(),[&](const auto &p){return orphanLayers.count(&p->view)!=0;}),result.profiles.end());
   result.dense.erase(std::remove_if(result.dense.begin(),result.dense.end(),[&](const auto &d){return std::none_of(result.profiles.begin(),result.profiles.end(),[&](const auto &p){return p->view.generatedLocal==&d->view;});}),result.dense.end());
   for(const auto &p:result.profiles)result.reports.push_back({p->view.component,p->view.generatedLocal?
-      (p->view.generatedLocal->sourceForkCoat?"source-coat-hanging-graph-native-colliders-original-skin-native-BBC-pending":p->view.generatedLocal->NativeBodyOnly()?"source-Line-Point-fitted-thigh-contact-original-skin-native-BBC-pending":p->view.generatedLocal->CoatWaistSkinOnly()?"source-coat-waist-trunk-field-private-skin-native-BBC-pending":p->view.generatedLocal->sourceShortSkin?"source-fixed-short-skirt-native-skin-release-pending":p->view.generatedLocal->NativePanelsOnly()?"runtime-separated-native-panels-original-skin-retained-native-BBC-pending":p->view.generatedLocal->NativeRibbonWidth()?"runtime-native-ribbon-width-skin-native-BBC-pending":p->view.generatedLocal->ribbonSurface?"source-fitted-ribbon-width-sheet-native-contact-pending":p->view.generatedLocal->sourceApronFit?"content-fitted-fixed-apron-native-BBC-and-visual-validation-pending":p->view.generatedLocal->sourcePanelFit?"content-fitted-waist-panels-native-BBC-and-visual-validation-pending":p->view.generatedLocal->partialSurface?"runtime-isolated-source-regions-bones-and-private-skin-generated-native-BBC-pending":
+      (p->view.generatedLocal->sourceForkCoat?"source-coat-hanging-graph-native-colliders-original-skin-native-BBC-pending":p->view.generatedLocal->NativeBodyOnly()?"source-Line-Point-fitted-thigh-contact-original-skin-native-BBC-pending":p->view.generatedLocal->CoatWaistSkinOnly()?"source-coat-waist-trunk-field-private-skin-native-BBC-pending":p->view.generatedLocal->sourceShortSkin?"source-fixed-short-skirt-native-skin-release-pending":p->view.generatedLocal->CoatBackSkin()?"upper-coat-back-paired-bindings-native-BBC-pending":p->view.generatedLocal->NativePanelsOnly()?"runtime-separated-native-panels-original-skin-retained-native-BBC-pending":p->view.generatedLocal->NativeRibbonWidth()?"runtime-native-ribbon-width-skin-native-BBC-pending":p->view.generatedLocal->ribbonSurface?"source-fitted-ribbon-width-sheet-native-contact-pending":p->view.generatedLocal->sourceApronFit?"content-fitted-fixed-apron-native-BBC-and-visual-validation-pending":p->view.generatedLocal->sourcePanelFit?"content-fitted-waist-panels-native-BBC-and-visual-validation-pending":p->view.generatedLocal->partialSurface?"runtime-isolated-source-regions-bones-and-private-skin-generated-native-BBC-pending":
       "runtime-simple-surface-bones-and-private-skin-generated-native-BBC-pending"):
       p->view.runtimeUnowned?"runtime-unowned-sheet-new-native-BBC-required-original-skin-retained":
       "runtime-original-bone-connections-generated-density-and-body-coverage-unchanged"});
@@ -255,6 +255,11 @@ inline std::shared_ptr<eiem_cloth_cache::Profile> GenerateConnections(Package &p
       const auto tip=s.children[fixed][0];Need(attrs[tip]==2&&s.children[tip].empty(),"short-source-tip-contract");}}
   auto passive=PassiveSourceLeaves(s,ids,attrs);passive.insert(ownership.foreign.begin(),ownership.foreign.end());
   for(auto b:ownership.foreign)attrs[b]=0;
+  const bool mimino=SourceMiminoCoat(s.file.sha.c_str(),s.Name(id).c_str());
+  if(mimino) {
+    Need(roots.size()==6&&passive.size()==8&&ownership.proofs.empty()&&ownership.foreign.empty()&&
+        branch.ignored.size()==3&&branch.excluded.size()==3&&prebuildId.empty(),"mimino-coat-source-contract");
+  }
   const bool inactiveCoat=SourceInactiveCoatIdentity(s.file.sha.c_str())&&s.Name(id)=="MC_Lifeng_Coat";
   if(inactiveCoat) {
     Need(roots.size()==6&&ids.size()==24&&passive.empty()&&ownership.proofs.empty()&&
@@ -286,7 +291,10 @@ inline std::shared_ptr<eiem_cloth_cache::Profile> GenerateConnections(Package &p
     Need(UpperCoatAttachment(height,Distance(p,hp),waistTop,hipWidth,movingLow),"auto-high-attachment-not-descending-coat");upperCoat=true;}
   std::set<int64_t> movable;for(auto bone:ids)if((attrs[bone]==2||(shortSkin&&attrs[bone]==1))&&!passive.count(bone))movable.insert(bone);
   std::vector<MeshView> meshes;std::set<std::pair<int,int>> pairs;std::string densityIssue;
-  auto densityCheck=[&](bool ok,const char *reason){if(ok||bodyOnly||sweetpieCoat)return;if(!surface)throw std::runtime_error(reason);if(densityIssue.empty())densityIssue=reason;};
+  // Folded short jackets share skin with independent attachments. Validate
+  // the weighted chain adjacency, but leave every renderer on its own binds.
+  const bool nativeJacket=sweetpieCoat||mimino;
+  auto densityCheck=[&](bool ok,const char *reason){if(ok||bodyOnly||nativeJacket)return;if(!surface)throw std::runtime_error(reason);if(densityIssue.empty())densityIssue=reason;};
   for(const auto &o:s.file.objects)if(s.file.Class(o.first)==137){const auto &r=s.file.Get(o.first);const auto boneIds=Refs(r.At("m_Bones"));bool uses=false;for(auto b:boneIds)uses|=movable.count(b)!=0;if(!uses)continue;
     auto mesh=ReadMesh(package,s,o.first);Need(!query.reservedRenderers.count({mesh.name,mesh.parent})&&!query.reservedRenderers.count({mesh.name,""}),"auto-renderer-reserved-by-authored-contact-group");size_t matches=0;for(const auto &live:query.renderers)matches+=RendererMatch(s,mesh,live);Need(matches==1,"auto-renderer-live-binding-mismatch-or-ambiguous");
     std::vector<std::set<int>> vertexRoots(mesh.world.size());std::vector<bool> pure(mesh.world.size(),true),moving(mesh.world.size());
@@ -342,11 +350,11 @@ inline std::shared_ptr<eiem_cloth_cache::Profile> GenerateConnections(Package &p
   const auto panelKey=Digest(Bytes(panelIdentity.begin(),panelIdentity.end()));ClothBoneProfile panelSource{};
   panelSource.runtimeGenerated=true;panelSource.signature=panelKey.c_str();panelSource.prefabSha=s.file.sha.c_str();
   const bool fittedPanels=surface&&SourcePanelFit(panelSource);bool singleSheet=!fittedPanels;
-  if(bodyOnly||sweetpieCoat)singleSheet=false;
-  if(sweetpieCoat&&surface)surface->sheetIssue="auto-short-jacket-native-connections-original-skin-retained";
+  if(bodyOnly||nativeJacket)singleSheet=false;
+  if(nativeJacket&&surface)surface->sheetIssue="auto-short-jacket-native-connections-original-skin-retained";
   if(fittedPanels)surface->sheetIssue="content-fitted-folded-source-not-generic-single-sheet";
   if(tree.forks||inactiveCoat){singleSheet=false;if(surface)surface->sheetIssue=inactiveCoat?"auto-inactive-coat-branches-completed-original-skin-retained":"auto-fixed-fork-native-connections-original-skin-retained";}
-  if(!bodyOnly&&!sweetpieCoat&&!tree.forks&&!inactiveCoat&&!fittedPanels&&groups.empty()&&!shortSkin)try {
+  if(!bodyOnly&&!nativeJacket&&!tree.forks&&!inactiveCoat&&!fittedPanels&&groups.empty()&&!shortSkin)try {
   const auto lod=SourceLodSheets(package,s,meshes);std::map<int,SheetSamples> sheets;
   for(size_t meshIndex=0;meshIndex<meshes.size();++meshIndex){const auto &m=meshes[meshIndex];std::vector<std::array<double,2>> uv(m.world.size());std::vector<bool> pure(m.world.size(),true),moving(m.world.size());std::vector<std::array<int,3>> faces;
     for(size_t n=0;n<m.world.size();++n){std::vector<std::pair<int,double>> labels;for(size_t k=0;k<m.weights[n].size();++k)if(m.weights[n][k]>0){const auto b=m.bones[size_t(m.indices[n][k])];if(!columns.count(b)||!attrs[b]){pure[n]=false;continue;}const double w=m.weights[n][k];labels.push_back({orderedColumn[columns[b]],w});uv[n][1]+=w*rows[b]/double(depth-1);moving[n]=moving[n]||attrs[b]==2;}
@@ -431,7 +439,7 @@ inline std::shared_ptr<eiem_cloth_cache::Profile> GenerateConnections(Package &p
     auto proposed=attrs;for(int n=0;n<p.boneCount;++n){auto bone=p.bones[n];SourceUpperCoatSelection(p,n,bone);proposed[ids[n]]=bone.attribute;}
     const auto peers=SharedSelection(s,id,ids,proposed);
     Need(peers.proofs.empty()&&peers.foreign.empty(),"auto-upper-coat-input-owned-by-peer");
-    if(surface)surface->legReport+=" releasedWaistFixed=9 promotedUpperInputs=11 shoulderRootsRetained=7 sourceSkin=retained contact=Point";
+    if(surface)surface->legReport+=" releasedWaistFixed=9 promotedUpperInputs=11 shoulderRootsRetained=7 sourceBindings=retained contact=Point";
     const auto revised=std::string(p.signature)+"\nupper-coat-shoulder-attachments-free-upper-v3";
     p.signature=text(Digest(Bytes(revised.begin(),revised.end())));
   }
@@ -452,6 +460,10 @@ inline std::shared_ptr<eiem_cloth_cache::Profile> GenerateConnections(Package &p
   else if(irregular){std::vector<Point> points;for(auto b:ids)points.push_back(Transform(s.World(b),{0,0,0}));GraphVariants(*out,points);}
   eiem_cloth_cache::Validate(*out);
   Need(!shortSkin||SourceShortContract(p),"short-source-profile-contract");
+  if(mimino) {
+    Need(SourceMiminoJacket(p),"mimino-jacket-profile-contract");
+    if(surface)surface->legReport+=" contact=Point fixedAnchorsRetained=10 sourceSkin=retained";
+  }
   if(surface){surface->meshes=std::move(meshes);surface->chains=std::move(chains);surface->order=order;surface->groups=groups;surface->ids=ids;surface->singleSheet=singleSheet;surface->spatialSelection=spatialSelection;surface->densityIssue=std::move(densityIssue);}
   return out;
 }
@@ -523,7 +535,10 @@ inline Generated Generate(const Vfs &vfs,const Manifest &manifest,const Query &c
             const auto r=p->view.generatedLocal;
             Need(r&&r->NativePanelsOnly()&&!r->bodyCoverage&&!r->bodySphereCount&&!r->meshCount,
                 "auto-original-coverage-coat-requires-native-panels-and-original-skin");
-            for(auto &d:result.dense)if(&d->view==r) {ConfigureCoatLegs(package,scene,query,p->view,*d);}
+            for(auto &d:result.dense)if(&d->view==r) {
+              ConfigureCoatLegs(package,scene,query,p->view,*d);
+              ConfigureCoatBack(package,scene,*p,surface.meshes,*d);
+            }
             Need(r->CoatLegCoverage(),"auto-coat-calf-coverage-missing");
           }
           if(SourceForkCoatFront(p->view)) {auto dense=GenerateForkCoatGraph(scene,cloths[k],*p);
@@ -536,7 +551,7 @@ inline Generated Generate(const Vfs &vfs,const Manifest &manifest,const Query &c
       try{GenerateUnowned(package,scene,query,result);}catch(const std::exception &e){CheckCancel(vfs.cancel);result.reports.push_back({"unowned-waist-discovery",e.what()});}
       result.meshReads+=scene.meshReads;result.meshCacheHits+=scene.meshCacheHits;result.meshCacheBytes+=scene.meshCacheBytes;result.meshDecodeMs+=scene.meshDecodeMs;
       result.sources=package.sources;result.sources[manifest.sourceName]=manifest.sourceHash;
-      std::string key="runtime-effective-graph-v3-dense-regions-v2-selection-v2-ownership-v1-waist-v2-bind-domain-v1-panel-fit-v3-long-skin-envelope-calf-surface-v5-ribbon-width-belt-follow-v2-separated-panels-lines-v2-short-native-v1-layer-calf-short-sides-v2-fixed-apron-v1-bundle-v2-cell-aspect-v1-leg-coverage-native-lines-v1-isolated-strip-width-v1-fixed-fork-coat-v7-waist-field-prebuild-closure-v2-body-contact-v1-unowned-waist-v1-Animator-body-scope-v1-separated-panels-six-v1-collider-Animator-parent-v1-separated-coat-inputs-point-flexible-v1\n"+manifest.sourceHash;for(const auto &p:package.sources)key+="\n"+p.first+"="+p.second;key+="\nendmin-upper-hangers-free-upper-v3-native-torso-colliders-symmetric-thighs-calves-v2-male-legs-only-no-pelvis-v3-thigh-equal-ends-v1";result.key=Digest(Bytes(key.begin(),key.end()));
+      std::string key="runtime-effective-graph-v3-dense-regions-v2-selection-v2-ownership-v1-waist-v2-bind-domain-v1-panel-fit-v3-long-skin-envelope-calf-surface-v5-ribbon-width-belt-follow-v2-separated-panels-lines-v2-short-native-v1-layer-calf-short-sides-v2-fixed-apron-v1-bundle-v2-cell-aspect-v1-leg-coverage-native-lines-v1-isolated-strip-width-v1-fixed-fork-coat-v7-waist-field-prebuild-closure-v2-body-contact-v1-unowned-waist-v1-Animator-body-scope-v1-separated-panels-six-v1-collider-Animator-parent-v1-separated-coat-inputs-point-flexible-v1\n"+manifest.sourceHash;for(const auto &p:package.sources)key+="\n"+p.first+"="+p.second;key+="\nendmin-upper-hangers-free-upper-v3-native-torso-colliders-symmetric-thighs-calves-v2-male-legs-only-no-pelvis-v3-thigh-equal-ends-v1-source-revisions-v2-si-sleeve-root-v1-coat-depth-back-fold-v2-jacket-contacts-v1";result.key=Digest(Bytes(key.begin(),key.end()));
     }
   }Need(matched,bindingIssue.empty()?"auto-source-full-binding-not-confirmed":bindingIssue.c_str());
   ResolveGeneratedRenderers(result);

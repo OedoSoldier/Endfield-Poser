@@ -20,7 +20,13 @@ inline void PublishSharedSkin(Package &package,Scene &scene,std::array<SharedSki
   unionBase.Link();
   for(const auto &f:graph.faces)Need(ownPart[f[0]]==ownPart[f[1]]&&ownPart[f[0]]==ownPart[f[2]],"shared-skin-cross-part-native-face");
   for(const auto &e:graph.lines)Need(ownPart[e[0]]==ownPart[e[1]],"shared-skin-cross-part-native-line");
-  output.bindingParts=ownPart;
+  SharedSkinLayout shared{ownPart};
+  for(int p=1;p<=2;++p) {
+    const auto &r=parts[p].recipe->view;
+    Need(r.sourceSleeve&&r.originalCount==ClothSleeveSourceCount&&
+        r.Total()==ClothSleeveSourceCount+ClothSleeveParticles,"shared-skin-sleeve-layout");
+    shared.sleeves[p-1]={remap[p][0],remap[p][r.originalCount]};
+  }
   std::map<std::pair<std::string,std::string>,MeshView> meshes;for(auto &part:parts)for(const auto &m:part.meshes){const auto key=std::make_pair(m.name,m.parent);auto inserted=meshes.emplace(key,m);if(!inserted.second)Need(inserted.first->second.bones==m.bones&&inserted.first->second.binds==m.binds&&inserted.first->second.sourceHash==m.sourceHash,"shared-skin-renderer-source-disagrees");}
   Need(!meshes.empty()&&meshes.size()<=16,"shared-skin-renderer-budget");std::string identity="shared-three-part-private-skin-v1";for(const auto &part:parts)identity+='\n'+std::string(part.recipe->view.signature);const auto group=Digest(Bytes(identity.begin(),identity.end()));
   output.meshes.clear();output.sharedBindings.clear();publisher.profile->renderers.clear();publisher.profile->bindings.clear();
@@ -33,7 +39,7 @@ inline void PublishSharedSkin(Package &package,Scene &scene,std::array<SharedSki
     // terms rather than averaging two unrelated collision surfaces together.
     for(size_t v=0;v<m.weights.size();++v){int owner=-1;for(size_t k=0;k<m.weights[v].size();++k)if(m.weights[v][k]>0){const auto found=originalOwner.find(m.bones[int(m.indices[v][k])]);if(found!=originalOwner.end()){Need(owner<0||owner==found->second,"shared-skin-overlapping-weight-regions");owner=found->second;}}}
     const bool loop=output.view.loop;output.view.loop=false;DenseMesh built;
-    try{built=DenseBinding(package,scene,m,unionBase,output,world,points,bones,graph,nullptr,nullptr,1);}catch(...){output.view.loop=loop;throw;}output.view.loop=loop;
+    try{built=DenseBinding(package,scene,m,unionBase,output,world,points,bones,graph,nullptr,nullptr,1,nullptr,&shared);}catch(...){output.view.loop=loop;throw;}output.view.loop=loop;
     Need(built.view.skinVertices>0,"shared-skin-required-renderer-unchanged");
     std::map<int,int> palette;for(size_t n=0;n<m.bones.size();++n)for(int b=0;b<originalCount;++b)if(scene.Name(m.bones[n])==bones[b].name&&scene.Name(scene.Parent(m.bones[n]))==bones[b].parentName)palette[b]=int(n);
     for(size_t n=0;n<built.bindingIds.size();++n){const int b=built.bindingIds[n];palette[b]=int(m.bones.size()+n);built.bindingIds[n]=ownPart[b]?external(ownPart[b],ownLocal[b]):ownLocal[b];}

@@ -13,4 +13,9 @@ inline bool CalfSpan(const Capsule &c,V knee,V ankle) {
       !std::isfinite(c.ra)||!std::isfinite(c.rb)||c.ra<=0||c.rb<=0)return false;
   return std::abs(Dot(axis,leg))/(len*span)>.8&&SegmentDistance((c.a+c.b)*.5,knee,ankle)<len*.30;
 }
+enum class HipEnd { None,A,B };
+inline HipEnd ThighHipEnd(const Capsule &c,V hip,V knee) {
+  if(!CalfSpan(c,hip,knee))return HipEnd::None;
+  return Dot(c.b-c.a,knee-hip)>0?HipEnd::A:HipEnd::B;
+}
 }

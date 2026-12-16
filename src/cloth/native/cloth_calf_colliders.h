@@ -36,14 +36,16 @@ static bool ClothCalfHas(const std::vector<void*> &list,void *calf,void *foot,Ve
     if(g.valid&&g.active&&g.enabled&&g.uniform&&eiem_collision::CalfSpan(g.world,CollisionV(knee),CollisionV(ankle))){if(match)*match=c;return true;}}
   return false;
 }
-static bool ClothCalfCreate(ClothCalfShapes &shapes,void *calf,void *foot,void *reference) {
+static bool ClothCalfCreate(ClothCalfShapes &shapes,void *calf,void *foot,void *reference,
+    const Vector3 *privateSize=nullptr) {
+  if(privateSize&&!reference)return false;
   Vector3 footLocal{},position{},size{},scale{};Quaternion rotation{0,0,0,1};
   void *parent=calf;
   if(reference){const auto g=CollisionReadGeometry(reference);auto t=CollisionTransform(reference);
     // Only clone verified capsules, preserving their axis and tapered sizes.
     if(strcmp(g.type,"BeyondBoneCapsuleCollider")||!g.valid||!g.flagsKnown)return false;
     parent=CollisionParent(t);if(!parent||!SurfaceVisiblePose(t,position,rotation,scale)||!SurfaceVisibleSame(scale,Vector3{1,1,1}))return false;
-    size=g.size;
+    size=privateSize?*privateSize:g.size;
   }else{
     if(CollisionParent(foot)!=calf||!ClothValue(g_transform_get_localPosition,foot,footLocal))return false;
     const auto fit=eiem_collision::CalfEnvelope(CollisionV(footLocal));if(!fit.valid)return false;
@@ -54,7 +56,7 @@ static bool ClothCalfCreate(ClothCalfShapes &shapes,void *calf,void *foot,void *
   auto cls=SurfaceClass("BeyondDynamicBone","BeyondBoneCapsuleCollider");
   auto ctor=ClothMethod(g_gameObjectClass,".ctor","System.Void","System.String"),add=ClothMethod(g_gameObjectClass,"AddComponent","UnityEngine.Component","System.Type");
   auto update=ClothMethod(cls,"UpdateParameters","System.Void");if(!cls||!ctor||!add||!update)return false;
-  void *go=il2cpp_object_new(g_gameObjectClass),*label=il2cpp_string_new("Poser_CalfContact"),*unused=nullptr,*args[]{label};
+  void *go=il2cpp_object_new(g_gameObjectClass),*label=il2cpp_string_new(privateSize?"Poser_CoatContact":"Poser_CalfContact"),*unused=nullptr,*args[]{label};
   if(!go||!label)return false;const auto hold=il2cpp_gchandle_new(go,false),text=il2cpp_gchandle_new(label,false);
   if(!hold||!text){if(hold)il2cpp_gchandle_free(hold);if(text)il2cpp_gchandle_free(text);return false;}
   const bool made=ClothInvoke(ctor,go,args,unused);shapes.emplace_back();auto &s=shapes.back();s.go=ClothProtect(go);

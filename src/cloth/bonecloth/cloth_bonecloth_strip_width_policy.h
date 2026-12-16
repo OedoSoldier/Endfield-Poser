@@ -3,7 +3,8 @@
 namespace eiem_cloth_asset {
 inline bool SourceLegRibbonWidth(const ClothBoneProfile &p) {
   return p.runtimeGenerated&&p.prefabSha&&p.component&&
-      !strcmp(p.prefabSha,"95462411bcce0cc31914ad7f6cd0c37909eff18577f51cff319befbe4c349ab6")&&
+      (!strcmp(p.prefabSha,"95462411bcce0cc31914ad7f6cd0c37909eff18577f51cff319befbe4c349ab6")||
+      !strcmp(p.prefabSha,"62d1cfbdc1693e4be2284d9009f98740594caad300f633269261be58f3a4e29e"))&&
       !strcmp(p.component,"MC_coat")&&p.boneCount==45&&p.rootCount==7&&p.depth==6&&!p.loop;
 }
 }

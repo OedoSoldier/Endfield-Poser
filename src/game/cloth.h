@@ -15,6 +15,7 @@
 #include "cloth/core/cloth_writer_state.h"
 #include "cloth/core/cloth_actor_context.h"
 #include "cloth/core/cloth_metadata_cache.h"
+#include "cloth/collision/cloth_calf_math.h"
 #include <cmath>
 
 // Host accesses are serialized with g_poseMutex. Unity work is main-thread only.
@@ -306,6 +307,7 @@ struct ClothInstance {
 };
 struct ClothColliderOriginal {
   ClothRef ref{};
+  eiem_collision::HipEnd hipEnd = eiem_collision::HipEnd::None;
   Vector3 size{}, center{};
   Vector3 appliedSize{}, appliedCenter{};
   bool appliedSeparation = false;
@@ -662,20 +664,24 @@ static bool ClothWriteCollider(ClothColliderOriginal &c, bool restore) {
   if (life == ClothLife::Destroyed) { c.changed = false; return true; }
   Vector3 size = c.size, center = c.center;
   bool separation = c.separation;
+  bool compensate = false;
   if (!restore) {
-    if (s_collisionGeometry.load(std::memory_order_acquire) == 1) {
-      if (!c.changed) { c.applied = true; return true; }
-    } else {
-      if (fabsf(c.center.x) <= 0.1f && !c.changed) { c.applied = true; return true; }
-      if (fabsf(c.center.x) > 0.1f) {
-        const float hs = s_clothCharacterHeight > 0.1f ? s_clothCharacterHeight / 1.245f : 1.0f;
-        float hip = c.size.x + s_skirtHipRadiusDelta.load(std::memory_order_acquire) * hs;
-        size.y = (hip < c.size.x * 3.0f) ? hip : c.size.x * 3.0f;
-        separation = true;
-      }
+    const float delta = s_skirtHipRadiusDelta.load(std::memory_order_acquire);
+    compensate = s_collisionGeometry.load(std::memory_order_acquire) == 0 && delta > 0 &&
+        c.hipEnd != eiem_collision::HipEnd::None;
+    if (compensate) {
+      const float scale = s_clothCharacterHeight > 0.1f ? s_clothCharacterHeight / 1.245f : 1.0f;
+      // The second stored radius is dormant when separation is off.
+      if (!separation) size.y = size.x;
+      float &hip = c.hipEnd == eiem_collision::HipEnd::A ? size.x : size.y;
+      hip = (std::min)(hip + delta * scale, hip * 3.0f);
+      separation = true;
+    } else if (!c.changed) {
+      c.applied = true;
+      return true;
     }
+    c.changed = true; // Keep the original available even after a partial write.
   }
-  if (!restore) c.changed = true;
   __try {
     memcpy((char *)obj + c.centerOff, &center, sizeof(center));
     memcpy((char *)obj + c.separationOff, &separation, sizeof(separation));
@@ -693,6 +699,7 @@ static bool ClothWriteCollider(ClothColliderOriginal &c, bool restore) {
   Log("[CLOTH-COLLIDER] session=%llu frame=%d instance=%d operation=%s readback=%d originalSeparation=%d managedGeometryOnly=1",
       (unsigned long long)s_cloth.owner.session, ClothFrame(), c.ref.id.instance,
       restore ? "restore" : "apply", ok, c.separation);
+  if (ok) c.changed = compensate;
   c.applied = ok && !restore;
   if (c.applied) { c.appliedSize = size; c.appliedCenter = center; c.appliedSeparation = separation; }
   return ok;
@@ -718,7 +725,8 @@ static bool ClothColliderRegisteredToOwner(void *collider, int team) {
   }
   return known == count;
 }
-static bool ClothApplyColliders(ClothInstance &i, bool dirty, uint64_t now) {
+static eiem_collision::HipEnd ClothHipEndpoint(void *collider);
+static bool ClothApplyColliders(ClothInstance &i, uint64_t now) {
   if (!i.skirt) return true;
   if (!i.colliderDeadline) i.colliderDeadline = now + eiem_cloth::StartupBudgetMs;
   void *obj = ClothTarget(i.ref), *list = nullptr;
@@ -774,9 +782,12 @@ static bool ClothApplyColliders(ClothInstance &i, bool dirty, uint64_t now) {
           (unsigned long long)s_cloth.owner.session, id, original.size.x, original.size.y,
           original.size.z, original.center.x, original.center.y, original.center.z, original.separation);
     }
-    if (!c->applied || dirty) {
+    if (!c->applied) {
+      const bool wasChanged = c->changed;
+      if (!wasChanged && s_collisionGeometry.load() == 0 && s_skirtHipRadiusDelta.load() > 0)
+        c->hipEnd = ClothHipEndpoint(collider);
       if (!ClothWriteCollider(*c, false)) return false;
-      wrote = true;
+      wrote |= wasChanged || c->changed;
     } else if (c->changed) {
       Vector3 actualSize{}, actualCenter{};
       bool actualSeparation = false;
@@ -805,6 +816,27 @@ static bool ClothApplyColliders(ClothInstance &i, bool dirty, uint64_t now) {
 }
 
 #include "cloth/core/cloth_collision.h"
+
+static eiem_collision::HipEnd ClothHipEndpoint(void *collider) {
+  using eiem_collision::HipEnd;
+  auto animator = ClothTarget(s_cloth.animator);
+  auto t = CollisionTransform(collider);
+  if (!animator || !t) return HipEnd::None;
+  const auto parent = CollisionParent(t);
+  for (int role : {6, 9}) { // LeftUpperLeg, RightUpperLeg
+    auto thigh = CollisionBody(animator, role);
+    if (!thigh || (t != thigh && parent != thigh)) continue;
+    auto knee = CollisionBody(animator, role + 1);
+    Vector3 a{}, b{};
+    if (!knee || t == knee || CollisionParent(knee) != thigh ||
+        !ClothValue(g_transform_get_position, thigh, a) || !ClothValue(g_transform_get_position, knee, b))
+      return HipEnd::None;
+    const auto g = CollisionReadGeometry(collider);
+    if (!g.valid || !g.active || !g.enabled || !g.flagsKnown) return HipEnd::None;
+    return eiem_collision::ThighHipEnd(g.world, CollisionV(a), CollisionV(b));
+  }
+  return HipEnd::None;
+}
 
 static bool ClothRestore() {
   if (ClothBoneLeased()||ClothAttachmentPending()||ClothCalfPending()||ClothSiEnvelopePending()) return false;
@@ -998,7 +1030,7 @@ static bool ClothDiscover(uint64_t now) {
   ++s_cloth.scans;
   s_cloth.nextDiscovery = now + eiem_cloth::DiscoveryMs;
   ClothLog("DISCOVERY", nullptr, !complete ? "truncated-or-read-failure-not-complete" : s_cloth.count ? "bounded-owner-hierarchy-scanned" : "no-cloth-retry-pending");
-  Log("[CLOTH-COVERAGE] session=%llu scan=%u nodes=%d added=%d total=%d complete=%d maxDepth=%d depthCuts=%d nodeCuts=%d readFailures=%d capacityCuts=%d pending=%d firstFailure=%s limits=depth%d/nodes%d/cloth%zu",
+  Log("[CLOTH-COVERAGE] session=%llu scan=%u nodes=%d added=%d total=%d complete=%d maxDepth=%d depthCuts=%d nodeCuts=%d readFailures=%d capacityCuts=%d pending=%d firstFailure=%s limits=depth%d/nodes%d/cloth%d",
       (unsigned long long)s_cloth.owner.session, s_cloth.scans, visited, added, s_cloth.count, complete,
       report.maxDepth, report.depthCuts, report.nodeCuts, report.readFailures, report.capacityCuts,
       report.pending, report.firstFailure, ClothDiscoveryDepthLimit, ClothDiscoveryNodeLimit, ClothCapacity);
@@ -1107,6 +1139,9 @@ static void ClothTickImpl(const char *stage, bool poseSubmitted, ClothBoneGuard 
   const bool dirty = s_skirtDirty.exchange(false, std::memory_order_acq_rel) ||
       s_cloth.appliedHip!=hip || s_cloth.appliedGeometry!=geometry;
   s_cloth.appliedHip=hip;s_cloth.appliedGeometry=geometry;
+  // A leased or paused component may not be ready until a later poll.
+  if (dirty) for (size_t n = 0; n < s_cloth.colliders.count; ++n)
+    s_cloth.colliders.entries[n].value.applied = false;
   for (int n = 0; n < s_cloth.count; ++n) {
     if (!ClothOwns(work)) { ClothReleaseImpl("stale-session-during-tick"); return; }
     ClothInstance &i = s_cloth.instances[n];
@@ -1226,7 +1261,7 @@ static void ClothTickImpl(const char *stage, bool poseSubmitted, ClothBoneGuard 
       ok = ClothWriteRatio(i);
       if (!ok) ClothLog("POSE-FAILED", &i, "snapshot-input-mismatch-identity-or-api-failure");
     } else if (action == eiem_cloth::Action::ReadbackReady) {
-      if (!ClothApplyColliders(i, dirty, now)) { ClothFail("collider-api-readback-or-registration-timeout"); return; }
+      if (!ClothApplyColliders(i, now)) { ClothFail("collider-api-readback-or-registration-timeout"); return; }
       continue;
     } else continue;
     i.startup.CommandResult(ok);

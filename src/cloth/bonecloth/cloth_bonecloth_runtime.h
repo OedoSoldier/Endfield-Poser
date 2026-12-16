@@ -96,9 +96,9 @@ struct ClothBoneRuntime {
   float ribbonDamping=0,ribbonDampingCurve[16]{};
   bool sleeveNativeConfigured=false;
   ClothSleeveMaterial sleeveNativeMaterial{},sleevePmxMaterial{};
-  bool mingheRadiusConfigured=false;
-  uint32_t mingheRadiusSource=0,mingheRadiusCandidate=0;
-  float mingheRadiusOriginal[16]{},mingheRadiusExpected[16]{};
+  bool privateRadiusConfigured=false;
+  uint32_t privateRadiusSource=0,privateRadiusCandidate=0;
+  float privateRadiusOriginal[16]{},privateRadiusExpected[16]{};
   ClothBonePrebuildState prebuild{};
   ClothBoneLocalState local{};
   eiem_cloth_rebuild::Transaction tx{};
@@ -747,6 +747,7 @@ static bool ClothBoneLongPanelRadiusConfigure(void *data,void *original) {
 }
 static bool ClothBonePrebuildOmittedIdentity(bool capture);
 #include "cloth_bonecloth_minghe_policy.h"
+#include "cloth_bonecloth_radius_policy.h"
 static bool ClothBoneConfigure() {
   auto &s=ClothBoneState(); const auto *profile=&ClothBoneCandidate(s);
   if(s.local.requested && s.local.recipe && s.local.recipe->sourceApronFit && !ClothBoneApronPointBody(s))
@@ -768,8 +769,8 @@ static bool ClothBoneConfigure() {
   if(s.contactConsumer>=0 && !SurfaceScalar(data,"animationPoseRatio","System.Single",0.0f))return false;
   if(!ClothBoneSurfaceBendingConfigure(data,CollisionGc(s.data)))
     return ClothBoneReject("native-surface-bending-policy-unconfirmed-original-unchanged");
-  if(!ClothBoneMingheRadiusConfigure(data,CollisionGc(s.data)))
-    return ClothBoneReject("minghe-contact-envelope-unconfirmed-original-unchanged");
+  if(!ClothBoneRadiusConfigure(data,CollisionGc(s.data)))
+    return ClothBoneReject("private-contact-envelope-unconfirmed-original-unchanged");
   if(!ClothBoneSleeveConfigure(data,CollisionGc(s.data)))
     return ClothBoneReject("sleeve-drape-policy-unconfirmed-original-unchanged");
   if(!ClothBoneElasticConfigure(data,CollisionGc(s.data)))
@@ -800,6 +801,7 @@ static bool ClothBoneConfigure() {
   for(const auto &r:s.local.fittedBody){auto c=ClothTarget(r.collider);if(!c||!s.local.fittedBodyCreated)return false;colliders.push_back(c);}
   if(!ClothBoneSideConfigure(colliders)) return ClothBoneReject("body-side-support-list-or-producer-unconfirmed");
   if(!ClothCalfPrepare(s.calfColliders,colliders,s.profile->component))return ClothBoneReject("calf-contact-preparation-failed-original-retained");
+  if(!ClothMingheWaistPrepare(s,colliders))return ClothBoneReject("coat-waist-contact-unconfirmed-original-retained");
   void *constraint=nullptr,*list=nullptr;
   if(!CollisionList(data,constraint,list) ||
       !SurfaceEnum(data,"connectionMode","BeyondDynamicBone.RenderSetupData.BoneConnectionMode",profile->runtimeBodyOnly?"Line":profile->NativeLoopMode()?"SequentialLoopMesh":"SequentialNonLoopMesh") ||
@@ -1285,7 +1287,7 @@ static bool ClothBoneMode(int slot,bool teamReadback) {
   auto box=ClothInputArrayBox(parameters,s.team[slot]);
   return CollisionParameterMode(box,actual) && actual==processMode &&
       (slot!=1 || (ClothBoneSupportPolicyMatches(s,box) && ClothBoneSupportElasticMatches(s,box))) &&
-      ClothBoneAttachmentMatches(s,slot,box)&&ClothBoneContactEnvelopeMatches(s,slot,box)&&ClothBoneSurfaceBendingMatches(s,slot,box)&&ClothBoneLongPanelMaterialMatches(s,slot,box)&&ClothBoneSleeveMatches(s,slot,box)&&ClothBoneMingheRadiusMatches(s,slot,box);
+      ClothBoneAttachmentMatches(s,slot,box)&&ClothBoneContactEnvelopeMatches(s,slot,box)&&ClothBoneSurfaceBendingMatches(s,slot,box)&&ClothBoneLongPanelMaterialMatches(s,slot,box)&&ClothBoneSleeveMatches(s,slot,box)&&ClothBoneRadiusMatches(s,slot,box);
 }
 static bool ClothBoneAdopt(int slot) {
   auto &s=ClothBoneState();
@@ -1568,15 +1570,15 @@ static void ClothBoneBoundaryImpl() {
           s.profile->component,frame,s.owner.generation,s.command,CollisionGc(s.process[1]),s.team[1],s.local.requested&&s.local.recipe->CoatWaistSkinOnly());
       if(eiem_cloth_asset::SourceMingheCoatSelection(*s.profile))Log("[CLOTH-BONE-COAT-INPUT] stage=Team-confirmed component=%s frame=%d generation=%llu command=%u Process=%p team=%d releasedInternalFixed=10 fixed=6 move=48 originalSelectionUnchanged=1 hierarchyAndSkinWrites=0 visualVerified=0",
           s.profile->component,frame,s.owner.generation,s.command,CollisionGc(s.process[1]),s.team[1]);
-      if(s.mingheRadiusConfigured)Log("[CLOTH-MINGHE] stage=Team-confirmed team=%d upperRadius=%g lowerRadius=%g nativeRadiusCurveVerified=1 bodyAndTailCollidersRetained=1 visualVerified=0",
-          s.team[1],s.mingheRadiusExpected[0],s.mingheRadiusExpected[15]);
+      if(s.privateRadiusConfigured)Log("[CLOTH-BONE-RADIUS] stage=Team-confirmed component=%s team=%d upperRadius=%g lowerRadius=%g nativeRadiusCurveVerified=1 visualVerified=0",
+          s.profile->component,s.team[1],s.privateRadiusExpected[0],s.privateRadiusExpected[15]);
       if(eiem_cloth_asset::SourceForkCoatFront(*s.profile))Log("[CLOTH-BONE-COAT-INPUT] stage=Team-confirmed frame=%d generation=%llu command=%u Process=%p team=%d releasedInternalFixed=6 promotedShoulderInputs=2 fixed=5 move=33 hierarchyAndSkinWrites=0 sourceSelectionUnchanged=1 depthCurveSampling=native-recomputed visualVerified=0",
           frame,s.owner.generation,s.command,CollisionGc(s.process[1]),s.team[1]);
       if(eiem_cloth_asset::SourceSeparatedCoat(*s.profile))Log("[CLOTH-BONE-COAT-INPUT] stage=Team-confirmed component=%s frame=%d generation=%llu command=%u Process=%p team=%d releasedInternalFixed=%d retainedOriginalRoots=%d points=%d sourceSelectionUnchanged=1 hierarchyAndSkinWrites=0 depthCurveSampling=native-recomputed visualVerified=0",
           s.profile->component,frame,s.owner.generation,s.command,CollisionGc(s.process[1]),s.team[1],s.profile->releasedFixedCount,s.profile->rootCount,ClothBoneCandidate(s).EffectiveCount());
       if(ClothBoneForkCoat(s))Log("[CLOTH-BONE-COAT-POLICY] stage=Team-confirmed component=%s frame=%d generation=%llu command=%u Process=%p team=%d bodyCollision=%s triangleBending=0 originalStiffness=%g candidateRadiusPolicy=%s originalSkin=%d waistSkinTransition=%d longitudinalShapeConstraints=retained visualVerified=0",
           s.profile->component,frame,s.owner.generation,s.command,CollisionGc(s.process[1]),s.team[1],ClothBoneBodyMode(s),s.surfaceOriginalStiffness,
-          s.mingheRadiusConfigured?"PMX-row-thickness":"source-curve",
+          ClothBoneOriginalCoverageCoat(s)?"original-coat-depth":s.privateRadiusConfigured?"PMX-row-thickness":"source-curve",
           !s.local.requested||(s.local.recipe&&s.local.recipe->NativeSkinRetained()),s.local.recipe&&s.local.recipe->CoatWaistSkinOnly());
       if(ClothBoneLongPanelBending(s))Log("[CLOTH-BONE-LONG-PANEL-POLICY] stage=Team-confirmed component=%s frame=%d generation=%llu command=%u Process=%p team=%d bodyCollision=Edge triangleBending=0 originalStiffness=%g points=%d faces=%d contourDistance=%g contourTetherStretch=%g sourceAngleRetained=1 colliderGeometryUnchanged=1 visualVerified=0",
           s.profile->component,frame,s.owner.generation,s.command,CollisionGc(s.process[1]),s.team[1],s.surfaceOriginalStiffness,ClothBoneCandidate(s).EffectiveCount(),ClothBoneCandidate(s).FaceCount(),
@@ -1587,6 +1589,8 @@ static void ClothBoneBoundaryImpl() {
           s.profile->component,s.team[1],(unsigned long long)s.owner.generation);
       if(ClothBoneApronPointBody(s))Log("[CLOTH-BONE-APRON-POLICY] stage=Team-confirmed component=%s team=%d generation=%llu command=%u bodyCollision=Point fixedRoots=4 movePoints=8 structuralFaces=%d waistEdgeCollision=0 nativeOutputReadbackPending=1 visualVerified=0",
           s.profile->component,s.team[1],s.owner.generation,s.command,ClothBoneCandidate(s).FaceCount());
+      if(ClothBoneJacketPointBody(s))Log("[CLOTH-BONE-JACKET] stage=Team-confirmed component=%s team=%d bodyCollision=Point nativeFaces=%d originalSkinRetained=1 visualVerified=0",
+          s.profile->component,s.team[1],s.profile->FaceCount());
       if(ClothBonePanelPointBody(s))Log("[CLOTH-BONE-PANEL-POLICY] stage=Team-confirmed component=%s team=%d generation=%llu command=%u bodyCollision=Point fixedRoots=24 movePoints=72 structuralFaces=%d nativeOutputReadbackPending=1 visualVerified=0",
           s.profile->component,s.team[1],s.owner.generation,s.command,ClothBoneCandidate(s).FaceCount());
       if(s.supportTether)Log("[CLOTH-BONE-SUPPORT-ELASTIC] stage=Team-confirmed component=%s team=%d generation=%llu session=%llu distance=%g stretchThreshold=%g compression=%g bending=%g velocityAttenuation=%g conversions=%u geometryUnchanged=1 visualVerified=0",
@@ -1598,6 +1602,7 @@ static void ClothBoneBoundaryImpl() {
           s.profile->runtimeBodyOnly?"active-original-BBC-Line-Point-fitted-thigh-contact-visual-verification-required":
           ClothBoneApronPointBody(s)?"active-original-BBC-fixed-apron-native-Team-Point-visual-verification-required":
           ClothBonePanelPointBody(s)?"active-original-BBC-source-waist-native-Team-Point-visual-verification-required":
+          ClothBoneJacketPointBody(s)?"active-original-BBC-short-jacket-native-Team-Point-visual-verification-required":
           ClothBoneOriginalCoverageCoat(s)?"active-original-BBC-male-coat-native-Team-Point-flexible-faces-visual-verification-required":
           ClothBoneForkCoat(s)?"active-original-BBC-fork-coat-native-Team-Point-flexible-faces-visual-verification-required":
           "active-original-BBC-asset-connections-native-Team-Edge-visual-verification-required");

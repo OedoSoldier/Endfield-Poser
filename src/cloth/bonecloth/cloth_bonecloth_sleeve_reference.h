@@ -4,6 +4,7 @@
 constexpr int ClothSleeveSourceCount=7;
 constexpr int ClothSleeveParticles=30,ClothSleeveFixed=2;
 constexpr int ClothSleeveLinks=ClothSleeveParticles-1;
+constexpr float ClothSleeveRootRadius=.007f;
 struct ClothSleeveNativeAngle {
   bool restore;unsigned char pad[3];float stiffness[16],velocity,gravity;
   bool limit;unsigned char pad2[3];float limitCurve[16],limitStiffness;

@@ -1,6 +1,6 @@
 #pragma once
 namespace eiem_cloth_asset {
-inline bool JsspsiGroupSource(Scene &s){return s.file.sha==JsspsiClothPrefab;}
+inline bool JsspsiGroupSource(Scene &s){return JsspsiPrefab(s.file.sha.c_str());}
 struct SharedSkinPart {
   std::shared_ptr<eiem_cloth_cache::Profile> profile;
   std::shared_ptr<DenseRecipe> recipe;
@@ -79,8 +79,12 @@ inline SharedSkinPart GenerateJsspsiSleeve(Package &package,Scene &s,int64_t id,
     out.bindings.push_back(std::move(bindings));out.renderers.push_back({text(m.name),text(m.mesh),text(m.root),m.vertices,m.submeshes,nullptr,0,text(m.parent)});part.meshes.push_back(std::move(m));}
   Need(!part.meshes.empty()&&part.meshes.size()<=16,"si-sleeve-renderer-budget");const std::string identity="si-sleeve-source-v1\n"+s.file.sha+"\n"+s.Name(id);p.signature=text(Digest(Bytes(identity.begin(),identity.end())));out.Link();eiem_cloth_cache::Validate(out);
   part.recipe=std::make_shared<DenseRecipe>();auto &d=*part.recipe;auto &r=d.view;r.runtimeGenerated=r.sourceSleeve=r.multipleLod=true;r.loop=false;r.originalCount=7;r.originalRoots=1;r.depth=7;
-  r.baseSignature=d.String(p.signature);r.prefabSha=d.String(p.prefabSha);const std::string recipeId=identity+"\nsource-sleeve-thirty-fitted-straight-axis-v4";r.signature=d.String(Digest(Bytes(recipeId.begin(),recipeId.end())));
+  r.baseSignature=d.String(p.signature);r.prefabSha=d.String(p.prefabSha);const std::string recipeId=identity+"\nsource-sleeve-thirty-fitted-root-band-v5";r.signature=d.String(Digest(Bytes(recipeId.begin(),recipeId.end())));
   d.radiusCurve=CurveSamples(sd.At("radius"),true);d.distanceCurve=CurveSamples(sd.At("distanceConstraint").At("stiffness"),false);
+  // Only the first sample overlaps the fitted forearm in the neutral pose.
+  // This tapers both fixed points and the first free point. P3+ is unchanged.
+  r.authoredRadiusCurve=d.radiusCurve;
+  d.radiusCurve[0]=(std::min)(d.radiusCurve[0],ClothSleeveRootRadius);
   for(float value:d.distanceCurve)Need(std::isfinite(value)&&std::abs(value-1.f)<1e-6f,"si-sleeve-source-distance-changed");
   // Retain the source distance curve; zero recipe overrides mean that the
   // live native configuration owns material parameters, including tether/bend.
